@@ -14,7 +14,11 @@ import os
 import math
 import time
 from tqdm import tqdm
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import sys
+import threading
+import multiprocessing
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_completed, FIRST_COMPLETED, wait
+from concurrent.futures.process import BrokenProcessPool
 from beamontarget.interactions.field_provider import create_field_provider
 from beamontarget.interactions.reactions import create_reaction_model
 from beamontarget.interactions.em_tracker_v2 import trace_particle_batch_em_only, SEGMENT_DTYPE
@@ -104,11 +108,11 @@ def _merge_impact_records(impact_data, chunk_impacts, save_impact_flags, max_imp
         for record in new_records:
             total_seen += 1
             if cap is None or len(reservoir) < cap:
-                reservoir.append(record)
+                reservoir.append(tuple(record))
             else:
                 j = np.random.randint(0, total_seen)
                 if j < cap:
-                    reservoir[j] = record
+                    reservoir[j] = tuple(record)
 
         impact_data[obj_idx]["total_hits"] = total_seen
         impact_data[obj_idx]["stored_hits"] = len(reservoir)
@@ -139,6 +143,14 @@ def _save_trajectory_export(recorder, export_dir):
 def _record_ray_trajectories(recorder, allowed_pids, particle_batch, index_ray, locations,
                              scene_bounds, particle_id_offset):
     """One straight segment per allowed ray: origin -> hit, or past the scene if it missed."""
+    seg = _build_ray_trajectory_segments(allowed_pids, particle_batch, index_ray, locations,
+                                         scene_bounds)
+    recorder.add_segments(seg, allowed_pids, particle_id_offset=particle_id_offset)
+
+
+def _build_ray_trajectory_segments(allowed_pids, particle_batch, index_ray, locations,
+                                   scene_bounds):
+    """Segment array for the allowed rays (see _record_ray_trajectories)."""
     pids = np.fromiter(sorted(allowed_pids), dtype=np.int64, count=len(allowed_pids))
     origins = particle_batch["origins"][pids]
     dirs = particle_batch["directions"][pids]
@@ -162,13 +174,15 @@ def _record_ray_trajectories(recorder, allowed_pids, particle_batch, index_ray, 
     seg["charge_state"] = particle_batch["charge_states"][pids]
     seg["kinetic_energy_ev"] = particle_batch["energies_ev"][pids]
     seg["source_index"] = particle_batch["source_indices"][pids]
-    recorder.add_segments(seg, allowed_pids, particle_id_offset=particle_id_offset)
+    return seg
 
 
 def _process_particle_batch_ray(particle_batch, intersector, face_offsets, face_counts,
                                 deposition_model, save_impact_flags=None, max_impact_records=None,
                                 trajectory_tracker=None, trajectory_recorder=None,
-                                trajectory_id_offset=0, scene_bounds=None):
+                                trajectory_id_offset=0, scene_bounds=None,
+                                trajectory_pids=None, trajectory_segments_out=None,
+                                impact_records_as_array=False):
     """
         WORKER FUNCTION: Processes one particle batch and returns sparse updates per object.
     Returns: (sparse_updates, impact_records)
@@ -192,6 +206,11 @@ def _process_particle_batch_ray(particle_batch, intersector, face_offsets, face_
         return sparse_updates, impact_records  # No particles; no updates
 
     def _record(index_ray, locations):
+        if trajectory_pids and trajectory_segments_out is not None:
+            # Worker-process path: the parent reserved the ids and records the segments.
+            trajectory_segments_out.append(_build_ray_trajectory_segments(
+                trajectory_pids, particle_batch, index_ray, locations, scene_bounds))
+            return
         if trajectory_tracker is None or trajectory_recorder is None:
             return
         allowed = trajectory_tracker.reserve(particle_batch["source_indices"])
@@ -287,11 +306,175 @@ def _process_particle_batch_ray(particle_batch, intersector, face_offsets, face_
                     hit_energies,
                     hit_currents,
                 ])
-                impact_records[obj_idx]['data'].extend(
-                    [tuple(row) for row in records_array])
+                if impact_records_as_array:
+                    # Worker processes: one array pickles far faster than a list of tuples.
+                    impact_records[obj_idx]['data'] = records_array
+                else:
+                    impact_records[obj_idx]['data'].extend(
+                        [tuple(row) for row in records_array])
 
     _record(index_ray, locations)
     return sparse_updates, impact_records
+
+
+# ---------------------------------------------------------------------------
+# Ray mode on several cores
+#
+# Each worker is a separate process with its own Embree intersector, so the
+# work is not limited by Python's GIL (embreex < 4.4 holds the GIL while it
+# traces).  Workers also generate their own particles, which is a large part
+# of the cost.  The parent plans the batches, keeps the accumulators and the
+# trajectory recorder, and adds up the sparse results as they come back.
+# ---------------------------------------------------------------------------
+
+_RAY_WORKER = {}
+
+
+def _plan_particle_batches(particle_sources_list, particle_batch_size):
+    """Yield each batch as a list of (source position, particle count).
+
+    Same grouping as _iter_particle_batches, without generating particles.
+    """
+    particle_batch_size = max(1, int(particle_batch_size))
+    plan, batch_count = [], 0
+    for src_pos, source in enumerate(particle_sources_list):
+        remaining = int(source.num_particles)
+        while remaining > 0:
+            take = min(particle_batch_size - batch_count, remaining)
+            plan.append((src_pos, take))
+            batch_count += take
+            remaining -= take
+            if batch_count >= particle_batch_size:
+                yield plan
+                plan, batch_count = [], 0
+    if plan:
+        yield plan
+
+
+def _exit_when_parent_dies():
+    """Stop this worker if the simulation process is killed (e.g. the GUI Stop button)."""
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+    parent.join()
+    os._exit(1)
+
+
+def _ray_worker_init(vertices, faces, particle_sources_list, face_offsets, face_counts,
+                     deposition_model, save_impact_flags, max_impact_records, scene_bounds,
+                     config_snapshot):
+    threading.Thread(target=_exit_when_parent_dies, daemon=True).start()
+    if config_snapshot is not None:
+        # The deposition model may read module-level config values; give the
+        # worker the same values as the parent rather than the default config.json.
+        from beamontarget import config as _cfg
+        _cfg._apply(config_snapshot)
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+    _RAY_WORKER.update(
+        intersector=trimesh.ray.ray_pyembree.RayMeshIntersector(mesh),
+        sources=particle_sources_list,
+        face_offsets=face_offsets,
+        face_counts=face_counts,
+        deposition_model=deposition_model,
+        save_impact_flags=save_impact_flags,
+        max_impact_records=max_impact_records,
+        scene_bounds=scene_bounds,
+    )
+
+
+def _ray_worker_run(plan, seed, trajectory_pids):
+    w = _RAY_WORKER
+    # Each batch gets its own random stream: forked workers would otherwise
+    # share the parent's state and produce identical particles.
+    np.random.seed(seed)
+    parts = [_generate_source_particle_data(w["sources"][src_pos], count)
+             for src_pos, count in plan]
+    batch = {key: np.concatenate([p[key] for p in parts], axis=0) for key in parts[0]}
+    segments = []
+    sparse, impacts = _process_particle_batch_ray(
+        batch, w["intersector"], w["face_offsets"], w["face_counts"],
+        w["deposition_model"], w["save_impact_flags"], w["max_impact_records"],
+        scene_bounds=w["scene_bounds"],
+        trajectory_pids=trajectory_pids, trajectory_segments_out=segments,
+        impact_records_as_array=True)
+    return sparse, impacts, (segments[0] if segments else None)
+
+
+def _config_snapshot():
+    try:
+        from beamontarget import config as _cfg
+        return _cfg._build_dict()
+    except Exception:
+        return None
+
+
+def _run_ray_batches_parallel(n_workers, scene_mesh, face_offsets, face_counts,
+                              particle_sources_list, deposition_model, particle_batch_size,
+                              total_batches, save_impact_flags, max_impact_records,
+                              trajectory_tracker, trajectory_recorder, scene_bounds):
+    num_objects = len(face_counts)
+    final_deposited_power = [np.zeros(count, dtype=np.float32) for count in face_counts]
+    impact_data = _empty_impact_data(num_objects)
+
+    print(f"Processing ~{total_batches} Particle Batches on {n_workers} worker processes...")
+    base_seed = np.random.SeedSequence()
+    initargs = (
+        np.asarray(scene_mesh.vertices, dtype=np.float64),
+        np.asarray(scene_mesh.faces, dtype=np.int64),
+        particle_sources_list, np.asarray(face_offsets), list(face_counts),
+        deposition_model, list(save_impact_flags), list(max_impact_records),
+        scene_bounds, _config_snapshot(),
+    )
+    # "spawn" on every platform: fresh workers, same behaviour on Linux and Windows.
+    ctx = multiprocessing.get_context("spawn")
+    plans = enumerate(_plan_particle_batches(particle_sources_list, particle_batch_size))
+
+    def _submit(executor):
+        try:
+            batch_idx, plan = next(plans)
+        except StopIteration:
+            return None
+        seed = int(np.random.SeedSequence(base_seed.entropy, spawn_key=(batch_idx,)).generate_state(1)[0])
+        pids = None
+        if trajectory_tracker is not None:
+            src_idx = np.concatenate([
+                np.full(count, particle_sources_list[src_pos].source_index, dtype=np.int32)
+                for src_pos, count in plan])
+            pids = trajectory_tracker.reserve(src_idx) or None
+        fut = executor.submit(_ray_worker_run, plan, seed, pids)
+        return fut, batch_idx, pids
+
+    with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx,
+                             initializer=_ray_worker_init, initargs=initargs) as executor:
+        in_flight = {}
+        # Keep at most two batches per worker queued, to bound memory.
+        for _ in range(2 * n_workers):
+            item = _submit(executor)
+            if item is None:
+                break
+            in_flight[item[0]] = item[1:]
+
+        with tqdm(total=total_batches, desc="Processing Particle Batches") as pbar:
+            while in_flight:
+                done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    batch_idx, pids = in_flight.pop(fut)
+                    sparse_chunk, chunk_impacts, seg = fut.result()
+                    for obj_idx, (idxs, vals) in enumerate(sparse_chunk):
+                        if idxs is None:
+                            continue
+                        np.add.at(final_deposited_power[obj_idx], idxs, vals)
+                    _merge_impact_records(impact_data, chunk_impacts, save_impact_flags,
+                                          max_impact_records)
+                    if seg is not None and trajectory_recorder is not None:
+                        trajectory_recorder.add_segments(
+                            seg, pids, particle_id_offset=batch_idx * int(particle_batch_size))
+                    pbar.update(1)
+                    item = _submit(executor)
+                    if item is not None:
+                        in_flight[item[0]] = item[1:]
+
+    return final_deposited_power, impact_data
 
 
 def _scene_bounds(scene_mesh):
@@ -329,14 +512,16 @@ def run_simulation_single_hit(scene_mesh, face_offsets, face_counts, particle_so
     available_cores = os.cpu_count() or 1
     n_jobs = available_cores if (num_cpu_cores == -1) else max(1, int(num_cpu_cores))
     print(f"\nInitializing FAST, Memory-Safe Parallel simulation engine...")
-    print(f"  - Using {n_jobs} threads (available cores: {available_cores}).")
+    print(f"  - Using {n_jobs} core(s) (available cores: {available_cores}).")
     print(f"  - Target particle batch size: {int(particle_batch_size)}")
     
-    intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(scene_mesh)
-
     # Count total batches for progress bar without materializing them all in memory
     total_particles = sum(int(s.num_particles) for s in particle_sources_list)
     total_batches = math.ceil(total_particles / particle_batch_size) if total_particles > 0 else 0
+    # The parent only needs its own intersector for the 1-core path; worker
+    # processes build theirs.
+    intersector = (trimesh.ray.ray_pyembree.RayMeshIntersector(scene_mesh)
+                   if min(n_jobs, total_batches) <= 1 or getattr(sys, "frozen", False) else None)
 
     # Progressive accumulation: avoid keeping all partial results in memory
     final_deposited_power = [np.zeros(count, dtype=np.float32) for count in face_counts]
@@ -348,9 +533,33 @@ def run_simulation_single_hit(scene_mesh, face_offsets, face_counts, particle_so
         particle_sources_list, trajectory_export_enabled, trajectory_export_max_particles)
     scene_bounds = _scene_bounds(scene_mesh) if trajectory_recorder is not None else None
 
-    print(f"Processing ~{total_batches} Particle Batches (sequential)...")
-    batch_iter = _iter_particle_batches(particle_sources_list, particle_batch_size)
-    for batch_idx, batch in enumerate(tqdm(batch_iter, total=total_batches, desc="Processing Particle Batches")):
+    n_workers = min(n_jobs, total_batches)
+    if n_workers > 1 and getattr(sys, "frozen", False):
+        print("  - Packaged (frozen) build: worker processes unavailable, running on 1 core.")
+        n_workers = 1
+    if n_workers > 1:
+        try:
+            final_deposited_power, impact_data = _run_ray_batches_parallel(
+                n_workers, scene_mesh, face_offsets, face_counts, particle_sources_list,
+                deposition_model, particle_batch_size, total_batches,
+                save_impact_flags, max_impact_records,
+                trajectory_tracker, trajectory_recorder, scene_bounds)
+        except BrokenProcessPool as exc:
+            print(f"  - WARNING: worker processes failed ({exc}); restarting on 1 core.")
+            n_workers = 1
+            intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(scene_mesh)
+            final_deposited_power = [np.zeros(count, dtype=np.float32) for count in face_counts]
+            impact_data = _empty_impact_data(num_objects)
+            trajectory_tracker, trajectory_recorder = _setup_trajectory_export(
+                particle_sources_list, trajectory_export_enabled, trajectory_export_max_particles)
+
+    if n_workers <= 1:
+        print(f"Processing ~{total_batches} Particle Batches (sequential, 1 core)...")
+        batch_iter = _iter_particle_batches(particle_sources_list, particle_batch_size)
+    else:
+        batch_iter = iter(())
+    for batch_idx, batch in enumerate(tqdm(batch_iter, total=total_batches, desc="Processing Particle Batches",
+                                           disable=n_workers > 1)):
         sparse_chunk, chunk_impacts = _process_particle_batch_ray(
             batch, intersector, face_offsets, face_counts,
             deposition_model, save_impact_flags, max_impact_records,
