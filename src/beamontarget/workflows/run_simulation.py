@@ -121,7 +121,11 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
     tracking_mode = str(getattr(config, "TRACKING_MODE", "ray")).strip().lower()
     
     if tracking_mode == "ray":
-        deposited_power, impact_data = engine.run_simulation_single_hit(
+        ray_engine = engine.run_simulation_single_hit
+        if getattr(config, "GPU_RAY_TRACING", False):
+            from beamontarget.engine import engine_gpu
+            ray_engine = engine_gpu.run_simulation_single_hit_gpu  # falls back to CPU itself
+        deposited_power, impact_data = ray_engine(
             scene_mesh,
             face_offsets,
             face_counts,

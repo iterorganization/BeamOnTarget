@@ -541,12 +541,22 @@ class SimGUI(tk.Tk):
             variable=self.var_reactions_enabled, style="Card.TCheckbutton")
         self._reactions_check.pack(side="left", padx=(16, 0))
 
+        # Ray mode on an NVIDIA GPU (needs 'pip install warp-lang'; falls back to CPU)
+        self.var_gpu_ray = tk.BooleanVar(value=bool(self.cfg.get("GPU_RAY_TRACING", False)))
+        self._gpu_check = ttk.Checkbutton(
+            mode_frame, text="Use GPU (ray tracing)",
+            variable=self.var_gpu_ray, style="Card.TCheckbutton")
+        self._gpu_check.pack(side="left", padx=(16, 0))
+        if raw_mode == "em_track_then_bvh":
+            self._gpu_check.configure(state="disabled")
+
         mode_frame.grid(row=row, column=1, sticky="w", padx=(8, 0))
 
         def _on_mode_change(*_):
             is_em = self.var_tracking_mode.get() == "EM Tracing"
             state = "normal" if is_em else "disabled"
             self._reactions_check.configure(state=state)
+            self._gpu_check.configure(state="disabled" if is_em else "normal")
             if not is_em:
                 self.var_reactions_enabled.set(False)
             for child in self._em_card.winfo_children():
@@ -932,6 +942,7 @@ class SimGUI(tk.Tk):
         # Tracking method
         is_em = self.var_tracking_mode.get() == "EM Tracing"
         d["TRACKING_MODE"] = "em_track_then_bvh" if is_em else "ray"
+        d["GPU_RAY_TRACING"] = bool(self.var_gpu_ray.get())
         # EM settings
         d["EM_STEP_LENGTH_M"] = self.var_em_step.get()
         d["EM_MAX_STEPS"] = self.var_em_max_steps.get()
@@ -1015,6 +1026,7 @@ class SimGUI(tk.Tk):
         rm = c.get("REACTION_MODEL", {})
         reactions_on = rm.get("type", "none") not in ("none", "off", "null")
         self.var_reactions_enabled.set(reactions_on and raw_mode == "em_track_then_bvh")
+        self.var_gpu_ray.set(bool(c.get("GPU_RAY_TRACING", False)))
         # General - engine
         self.var_project_folder.set(c.get("PROJECT_FOLDER", os.path.dirname(self._active_config_path)))
         self.var_cpu.set(c.get("NUM_CPU_CORES", 1))
