@@ -73,6 +73,7 @@ def _build_dict():
         "PARTICLE_BATCH_SIZE": PARTICLE_BATCH_SIZE,
         "TRACKING_MODE": TRACKING_MODE,
         "GPU_RAY_TRACING": GPU_RAY_TRACING,
+        "EM_FAST_ENGINE": EM_FAST_ENGINE,
         "EM_STEP_LENGTH_M": EM_STEP_LENGTH_M,
         "EM_MAX_STEPS": EM_MAX_STEPS,
         "EM_MAX_DISTANCE_M": EM_MAX_DISTANCE_M,
@@ -136,6 +137,8 @@ def _apply(d):
     g["TRACKING_MODE"]              = d.get("TRACKING_MODE", "ray")
     # Ray mode on an NVIDIA GPU via Warp (engine/engine_gpu.py); falls back to the CPU.
     g["GPU_RAY_TRACING"]            = bool(d.get("GPU_RAY_TRACING", False))
+    # EM mode with the compiled per-particle CPU engine (engine/em_fast.py, needs numba).
+    g["EM_FAST_ENGINE"]             = bool(d.get("EM_FAST_ENGINE", False))
     g["EM_STEP_LENGTH_M"]           = d.get("EM_STEP_LENGTH_M", 0.02)
     g["EM_MAX_STEPS"]               = d.get("EM_MAX_STEPS", 500)
     g["EM_MAX_DISTANCE_M"]          = d.get("EM_MAX_DISTANCE_M", None)

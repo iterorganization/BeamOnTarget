@@ -3,16 +3,18 @@
 #
 # This file is part of BeamOnTarget. See LICENSE (GNU LGPL v3) and GPLv3.txt.
 """
-Validate the GPU ray engine against results you already have.
+Validate the new engines against results you already have.
 
+Ray-mode configurations are rerun on the GPU engine ("GPU_RAY_TRACING"),
+EM-mode configurations on the fast compiled CPU engine ("EM_FAST_ENGINE").
 For every configuration given, the beam files in its PARTICLE_SOURCE_DIR are
-run again on the GPU (by default twice, A and B) with exactly the same
-settings, into a separate validation folder. Your existing results in
-DETAILED_OUTPUT_DIR are the reference and are never modified.
+run again with the new engine (by default twice, A and B) with exactly the
+same settings otherwise, into a separate validation folder. Your existing
+results in DETAILED_OUTPUT_DIR are the reference and are never modified.
 
-Two GPU runs give the Monte Carlo noise of the case itself: if the GPU and
-the CPU engine compute the same physics, GPU-vs-reference differences are the
-same size as GPU-A-vs-GPU-B differences.
+Two runs of the new engine give the Monte Carlo noise of the case itself: if
+the new and the standard engine compute the same physics, new-vs-reference
+differences are the same size as A-vs-B differences.
 
 Usage (from the BeamOnTarget folder, in its Python environment):
 
@@ -21,8 +23,8 @@ Usage (from the BeamOnTarget folder, in its Python environment):
     python tools/gpu_validation/validate_gpu.py CONFIGURATION/case1.json --cpu   # also re-time the CPU
 
 Options:
-    --runs N        GPU runs per case (default 2; 1 skips the noise baseline)
-    --cpu           also run the CPU engine once (for a timing comparison; slow)
+    --runs N        new-engine runs per case (default 2; 1 skips the noise baseline)
+    --cpu           also run the standard engine once (for a timing comparison; slow)
     --only NAME     only beam files whose name contains NAME (repeatable)
     --out DIR       where to write runs and the report (default GPU_VALIDATION_<date>)
     --dry-run       list what would run, run nothing
@@ -44,7 +46,15 @@ import numpy as np
 
 HOT_FRACTION = 0.10       # cells above 10 % of the peak count as "hot"
 MIN_SHARE = 1e-3          # judge only objects carrying >= 0.1 % of the beam power
-TOTAL_TOL = 0.01          # 1 % on an object's total power
+# Allowed gap between an object's total and the reference, in %:
+#   min( TOTAL_SIGMAS x sigma_cells ,  max(TOTAL_TOL, TOTAL_SIGMAS x |A - B|) ),  at least TOTAL_FLOOR.
+# sigma_cells (from the A-B cell differences) is an upper bound on the run-to-run
+# noise of the total: it is tight for sparsely hit objects and loose for objects
+# that most particles of a beamlet hit, where the second term (1 %, or the actual
+# A-B gap when that is larger) takes over.
+TOTAL_SIGMAS = 4.0
+TOTAL_TOL = 1.0
+TOTAL_FLOOR = 0.05
 RMS_RATIO_TOL = 1.3       # GPU-vs-ref cell scatter at most 1.3x the GPU-vs-GPU scatter
 RMS_ABS_SLACK = 0.5       # ... plus 0.5 percentage point
 
@@ -70,12 +80,13 @@ def _resolved_config(config_path):
     }
 
 
-def _write_variant(raw, resolved, out_dir, beam_dir, gpu, path):
+def _write_variant(raw, resolved, out_dir, beam_dir, new_engine, path):
     cfg = dict(raw)
     cfg["PROJECT_FOLDER"] = resolved["PROJECT_FOLDER"]       # keep relative paths valid
     cfg["PARTICLE_SOURCE_DIR"] = beam_dir
     cfg["DETAILED_OUTPUT_DIR"] = out_dir
-    cfg["GPU_RAY_TRACING"] = bool(gpu)
+    cfg["GPU_RAY_TRACING"] = bool(new_engine)                 # used in ray mode
+    cfg["EM_FAST_ENGINE"] = bool(new_engine)                  # used in EM mode
     cfg["RUN_VISUALIZATION_AFTER_SIM"] = False              # no windows during validation
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
@@ -103,6 +114,12 @@ def _log_facts(log_path):
         text = open(log_path, encoding="utf-8", errors="replace").read()
     except OSError:
         return facts
+    if "Initializing fast EM engine" in text:
+        facts["path"] = "fast EM (CPU)"
+    m = re.search(r"Fast EM engine not used: (.*)", text)
+    if m:
+        facts["fallback"] = m.group(1).strip()
+        facts["path"] = "standard EM (fast engine not used)"
     if "Full-GPU path" in text:
         facts["path"] = "full GPU"
     elif "Hybrid path" in text:
@@ -181,7 +198,14 @@ def _cell_stats(cells):
             return None
         return float(100 * (cells[x][hot].sum() / cells[y][hot].sum() - 1))
 
-    return {"n_hot": int(hot.sum()),
+    # Monte Carlo uncertainty of a difference between two runs' totals: each cell
+    # is (close to) independent, so Var(A_tot - B_tot) = sum over cells of (A_c - B_c)^2.
+    sigma_diff = None
+    if cells.get("A") is not None and cells.get("B") is not None:
+        tot = float(np.sum(mean))
+        if tot > 0:
+            sigma_diff = float(100 * np.sqrt(np.sum((cells["A"] - cells["B"]) ** 2)) / tot)
+    return {"n_hot": int(hot.sum()), "sigma_diff": sigma_diff,
             "rms_A_ref": rms("A", "ref"), "rms_B_ref": rms("B", "ref"), "rms_A_B": rms("A", "B"),
             "rms_cpu_ref": rms("cpu", "ref"),
             "bias_A_ref": bias("A", "ref"), "bias_B_ref": bias("B", "ref"), "bias_A_B": bias("A", "B")}
@@ -192,12 +216,18 @@ def _verdict(row):
         return "-"
     notes = []
     ok = True
+    cs = row.get("cells")
+    sig = cs.get("sigma_diff") if cs else None
+    ab = row.get("dtot_A_B")
+    second = max(TOTAL_TOL, TOTAL_SIGMAS * abs(ab)) if ab is not None else TOTAL_TOL
+    tol = min(TOTAL_SIGMAS * sig, second) if sig is not None else second
+    tol = max(tol, TOTAL_FLOOR)
+    row["total_tol_pct"] = tol
     for k in ("dtot_A_ref", "dtot_B_ref"):
         v = row.get(k)
-        if v is not None and abs(v) > 100 * TOTAL_TOL:
+        if v is not None and abs(v) > tol:
             ok = False
-            notes.append(f"{k}={v:+.2f}%")
-    cs = row.get("cells")
+            notes.append(f"{k}={v:+.2f}% > {tol:.2f}%")
     if cs and cs.get("rms_A_B") is not None:
         limit = RMS_RATIO_TOL * cs["rms_A_B"] + RMS_ABS_SLACK
         for k in ("rms_A_ref", "rms_B_ref"):
@@ -225,6 +255,8 @@ def main(argv=None):
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--out")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--reuse", action="store_true",
+                    help="keep runs already in --out (only rerun missing ones) and rewrite the report")
     args = ap.parse_args(argv)
 
     configs = list(args.configs)
@@ -234,12 +266,12 @@ def main(argv=None):
     if not configs:
         ap.error("give at least one configuration file (or --configs-dir)")
 
-    from beamontarget.engine import engine_gpu
-    ok, desc = engine_gpu.gpu_status()
-    print(f"GPU: {desc}" if ok else f"WARNING: GPU not usable ({desc}); the 'GPU' runs would use the CPU.")
-    if not ok and not args.dry_run:
-        print("Stopping: fix the GPU setup first (see the message above).")
-        return 2
+    from beamontarget.engine import engine_gpu, em_fast
+    gpu_ok, gpu_desc = engine_gpu.gpu_status()
+    fast_ok, fast_desc = em_fast.status()
+    print(f"GPU (ray mode): {gpu_desc}")
+    print(f"Fast EM engine: {fast_desc}")
+    desc = f"ray mode: {gpu_desc}; EM mode: {fast_desc}"
 
     stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     out_root = os.path.abspath(args.out or f"GPU_VALIDATION_{stamp}")
@@ -254,10 +286,16 @@ def main(argv=None):
             print(f"\n[{case}] cannot read config: {exc}")
             case_rows.append({"case": case, "beam": "", "status": f"config error: {exc}"})
             continue
-        if res["TRACKING_MODE"] != "ray":
-            print(f"\n[{case}] skipped: TRACKING_MODE is '{res['TRACKING_MODE']}' (the GPU engine covers ray mode)")
-            case_rows.append({"case": case, "beam": "", "status": "skipped (EM mode)"})
+        mode = res["TRACKING_MODE"]
+        if mode == "ray" and not gpu_ok:
+            print(f"\n[{case}] skipped: ray mode needs the GPU engine ({gpu_desc})")
+            case_rows.append({"case": case, "beam": "", "status": "skipped (GPU not usable)"})
             continue
+        if mode != "ray" and not fast_ok:
+            print(f"\n[{case}] skipped: EM mode needs the fast engine ({fast_desc})")
+            case_rows.append({"case": case, "beam": "", "status": "skipped (numba missing)"})
+            continue
+        new_label = "GPU" if mode == "ray" else "fast EM"
         beams = sorted(glob.glob(os.path.join(res["PARTICLE_SOURCE_DIR"], "*.bl")))
         beams = [b for b in beams if not args.only or any(s in os.path.basename(b) for s in args.only)]
         ref_root = res["DETAILED_OUTPUT_DIR"]
@@ -289,8 +327,20 @@ def main(argv=None):
                 cfg_tmp = os.path.join(case_dir, f"config_{lab}_{stem}.json")
                 _write_variant(raw, res, out_dir, beam_dir, gpu, cfg_tmp)
                 log = os.path.join(case_dir, f"log_{lab}_{stem}.txt")
-                print(f"   {stem}: run {lab} ({'GPU' if gpu else 'CPU'}) ...", end="", flush=True)
+                done_dir = os.path.join(out_dir, stem)
+                if args.reuse and os.path.isfile(os.path.join(done_dir, f"summary_{stem}.csv")):
+                    facts[lab] = _log_facts(log)
+                    run_dirs[lab] = done_dir
+                    tm = re.search(r"WALL_TIME_S=([\d.]+)", open(log, encoding="utf-8", errors="replace").read()) \
+                        if os.path.isfile(log) else None
+                    if tm:
+                        times[lab] = float(tm.group(1))
+                    print(f"   {stem}: run {lab} reused")
+                    continue
+                print(f"   {stem}: run {lab} ({new_label if gpu else 'standard engine'}) ...", end="", flush=True)
                 code, secs = _run(cfg_tmp, log)
+                with open(log, "a", encoding="utf-8") as lf:
+                    lf.write(f"\nWALL_TIME_S={secs:.1f}\n")
                 facts[lab] = _log_facts(log)
                 status = "ok" if code == 0 else f"FAILED (exit {code}, see {log})"
                 print(f" {secs / 60:.1f} min, {status}")
@@ -303,7 +353,8 @@ def main(argv=None):
             gpu_labs = [l for l in labels if l in run_dirs]
             crow = {"case": case, "beam": stem,
                     "gpu_path": facts.get(labels[0], {}).get("path", ""),
-                    "gpu_min": np.mean([times[l] for l in gpu_labs]) / 60 if gpu_labs else None,
+                    "gpu_min": (np.mean([times[l] for l in gpu_labs if l in times]) / 60
+                                if any(l in times for l in gpu_labs) else None),
                     "gpu_engine_s": facts.get(labels[0], {}).get("engine_s"),
                     "cpu_min": times["cpu"] / 60 if "cpu" in times else None}
             if ref_sum is None:
@@ -355,7 +406,7 @@ def _write_reports(out_root, rows, case_rows, labels, args, gpu_desc):
            [f"{l}_W" for l in labels + ["cpu"]] + \
            [f"dtot_{l}_ref" for l in labels + ["cpu"]] + ["dtot_A_B"] + \
            [f"dpeak_{l}_ref" for l in labels + ["cpu"]] + \
-           ["n_hot", "rms_A_ref", "rms_B_ref", "rms_A_B", "rms_cpu_ref",
+           ["total_tol_pct", "sigma_diff", "n_hot", "rms_A_ref", "rms_B_ref", "rms_A_B", "rms_cpu_ref",
             "bias_A_ref", "bias_B_ref", "bias_A_B", "verdict"]
     with open(os.path.join(out_root, "report_objects.csv"), "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
@@ -366,17 +417,20 @@ def _write_reports(out_root, rows, case_rows, labels, args, gpu_desc):
             w.writerow(flat)
 
     L = []
-    L.append("# GPU validation report\n")
+    L.append("# New-engine validation report\n")
     L.append(f"- Date: {_dt.datetime.now():%Y-%m-%d %H:%M}")
-    L.append(f"- GPU: {gpu_desc}")
-    L.append(f"- GPU runs per beam: {len(labels)} ({', '.join(labels)})" + ("; plus one CPU run" if args.cpu else ""))
+    L.append(f"- Engines: {gpu_desc}")
+    L.append(f"- New-engine runs per beam: {len(labels)} ({', '.join(labels)})" + ("; plus one standard-engine run" if args.cpu else ""))
     L.append(f"- Pass rule, for objects carrying >= {100 * MIN_SHARE:g} % of the beam power: total power within "
-             f"{100 * TOTAL_TOL:g} % of the reference, and cell-by-cell scatter against the reference at most "
-             f"{RMS_RATIO_TOL}x the scatter between two GPU runs (+{RMS_ABS_SLACK} pt).")
+             f"the 'Allowed' gap = min({TOTAL_SIGMAS:g} x noise estimated from the A-vs-B cell differences, "
+             f"max({TOTAL_TOL:g} %, {TOTAL_SIGMAS:g} x the A-vs-B gap of the total)), at least {TOTAL_FLOOR} %; "
+             f"and cell-by-cell "
+             f"scatter against the reference at most "
+             f"{RMS_RATIO_TOL}x the scatter between two new-engine runs (+{RMS_ABS_SLACK} pt).")
     L.append("- The reference must come from the same configuration (same particles per beamlet, geometry, "
              "beam files). If the configuration was edited after the reference run, differences are expected.\n")
     L.append("## Summary\n")
-    L.append("| Case | Beam | GPU path | GPU time | CPU time | Total power ref | Total power GPU | Worst object | Result |")
+    L.append("| Case | Beam | Engine used | New-engine time | Standard time | Total power ref | Total power new | Worst object | Result |")
     L.append("|---|---|---|---|---|---|---|---|---|")
     for c in case_rows:
         L.append("| {case} | {beam} | {path} | {g} | {cpu} | {tr} | {ta} | {w} | {st} |".format(
@@ -384,21 +438,23 @@ def _write_reports(out_root, rows, case_rows, labels, args, gpu_desc):
             g=_fmt(c.get("gpu_min"), ".1f", " min"), cpu=_fmt(c.get("cpu_min"), ".1f", " min"),
             tr=_fmt(c.get("total_ref_W"), ".5e", " W"), ta=_fmt(c.get("total_A_W"), ".5e", " W"),
             w=_fmt(c.get("worst_obj_pct"), ".3f", " %"), st=c.get("status", "")))
-    L.append("\nGPU time is the whole run (geometry loading and file writing included). "
-             "The pure tracing time is in each log ('Traced ... particles in ... s').\n")
+    L.append("\nTimes are whole runs (geometry loading and file writing included). "
+             "The pure tracing time is in each log ('Traced ... particles in ... s'). "
+             "Standard time is only measured with --cpu.\n")
     by_beam = {}
     for r in rows:
         by_beam.setdefault((r["case"], r["beam"]), []).append(r)
     for (case, beam), rs in by_beam.items():
         L.append(f"## {case} / {beam}\n")
-        L.append("| Object | Share | Total A vs ref | Total B vs ref | A vs B | Hot-cell scatter A–ref | B–ref | A–B | Peak A vs ref | Result |")
-        L.append("|---|---|---|---|---|---|---|---|---|---|")
+        L.append("| Object | Share | Total A vs ref | Total B vs ref | A vs B | Allowed | Hot-cell scatter A–ref | B–ref | A–B | Peak A vs ref | Result |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|---|")
         for r in sorted(rs, key=lambda x: -x["share"]):
             cs = r.get("cells") or {}
-            L.append("| {o} | {s:.2%} | {a} | {b} | {ab} | {ra} | {rb} | {rab} | {pk} | {v} |".format(
+            L.append("| {o} | {s:.2%} | {a} | {b} | {ab} | {tol} | {ra} | {rb} | {rab} | {pk} | {v} |".format(
                 o=r["object"], s=r["share"],
                 a=_fmt(r.get("dtot_A_ref"), "+.3f", " %"), b=_fmt(r.get("dtot_B_ref"), "+.3f", " %"),
                 ab=_fmt(r.get("dtot_A_B"), "+.3f", " %"),
+                tol=("±" + _fmt(r.get("total_tol_pct"), ".2f", " %")) if r.get("total_tol_pct") is not None else "",
                 ra=_fmt(cs.get("rms_A_ref"), ".1f", " %"), rb=_fmt(cs.get("rms_B_ref"), ".1f", " %"),
                 rab=_fmt(cs.get("rms_A_B"), ".1f", " %"),
                 pk=_fmt(r.get("dpeak_A_ref"), "+.1f", " %"), v=r["verdict"]))

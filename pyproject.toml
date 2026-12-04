@@ -54,6 +54,8 @@ dependencies = [
 [project.optional-dependencies]
 # Ray mode on an NVIDIA GPU ("GPU_RAY_TRACING": true): pip install -e .[gpu]
 gpu = ["warp-lang>=1.6"]
+# Faster CPU engine for EM mode ("EM_FAST_ENGINE": true): pip install -e .[fast]
+fast = ["numba>=0.60"]
 
 [project.urls]
 Homepage = "https://github.com/iterorganization/BeamOnTarget"
