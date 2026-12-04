@@ -17,8 +17,11 @@ Two paths, chosen automatically:
   triangle's total with an atomic add (float64 accumulators). Nothing per
   particle is stored or copied back; PARTICLE_BATCH_SIZE does not matter.
 
-* Hybrid path -- anything else (other source types, impact records,
-  trajectory export). Particles are generated on the CPU exactly as in the
+  Trajectory export stays on this path: the ~200 trajectories come from a
+  small separate sample of particles traced on the GPU afterwards (for viewing
+  only; their power is not added).
+
+* Hybrid path -- anything else (other source types, impact records). Particles are generated on the CPU exactly as in the
   CPU engine, only the first-hit query runs on the GPU, and the CPU engine's
   own per-batch code does the rest, so every output is produced as before.
 
@@ -319,20 +322,21 @@ def run_simulation_single_hit_gpu(scene_mesh, face_offsets, face_counts, particl
 
     full_gpu = (len(particle_sources_list) > 0
                 and all(type(s) is GaussianTwissBeam for s in particle_sources_list)
-                and not any(save_impact_flags)
-                and not trajectory_export_enabled)
+                and not any(save_impact_flags))
     if full_gpu:
         final_power = _run_full_gpu(scene, face_offsets, face_counts, particle_sources_list,
                                     deposition_model)
         impact_data = cpu_engine._empty_impact_data(num_objects)
+        if trajectory_export_enabled:
+            _export_trajectories(scene, scene_mesh, face_offsets, face_counts, particle_sources_list,
+                                 deposition_model, trajectory_export_max_particles,
+                                 trajectory_export_dir)
     else:
         reasons = []
         if any(type(s) is not GaussianTwissBeam for s in particle_sources_list):
             reasons.append("non-Twiss sources")
         if any(save_impact_flags):
             reasons.append("impact records")
-        if trajectory_export_enabled:
-            reasons.append("trajectory export")
         print(f"  - Hybrid path ({', '.join(reasons) or 'no sources'}): particles generated on the CPU, "
               "first-hit queries on the GPU.")
         final_power, impact_data = _run_hybrid(
@@ -390,6 +394,37 @@ def _run_full_gpu(scene, face_offsets, face_counts, sources, deposition_model):
     print(f"  - Traced {total:,} particles in {elapsed:.1f} s ({rate:,.1f} M particles/s); "
           f"{n_hits:,} hit the geometry ({100.0 * n_hits / max(total, 1):.1f} %)")
     return _split_per_object(acc.numpy(), face_offsets, face_counts)
+
+
+def _export_trajectories(scene, scene_mesh, face_offsets, face_counts, sources, deposition_model,
+                         max_particles, export_dir):
+    """Trajectories for the full-GPU path: a small extra sample, traced separately.
+
+    The GPU kernel keeps no per-particle data, so the trajectories come from a
+    few extra particles per beamlet, sampled on the CPU from the same sources
+    with the same quota rules as the CPU engine and traced against the same GPU
+    mesh. They are for viewing only: their power is not added to the results.
+    """
+    t0 = time.perf_counter()
+    tracker, recorder = cpu_engine._setup_trajectory_export(sources, True, max_particles)
+    if tracker is None or recorder is None:
+        return
+    n_origins = max(1, len({int(s.source_index) for s in sources}))
+    per_source = max(1, math.ceil(int(max_particles) / n_origins))
+    parts = [cpu_engine._generate_source_particle_data(s, min(per_source, int(s.num_particles)))
+             for s in sources if int(s.num_particles) > 0]
+    parts = [p for p in parts if len(p["origins"])]
+    if not parts:
+        return
+    batch = {k: np.concatenate([p[k] for p in parts], axis=0) for k in parts[0]}
+    cpu_engine._process_particle_batch_ray(
+        batch, GpuIntersector(scene), face_offsets, face_counts, deposition_model,
+        trajectory_tracker=tracker, trajectory_recorder=recorder, trajectory_id_offset=0,
+        scene_bounds=cpu_engine._scene_bounds(scene_mesh))
+    cpu_engine._save_trajectory_export(recorder, export_dir)
+    print(f"  - Trajectory export: {recorder.n_particles_recorded} trajectories from a separate "
+          f"sample of {len(batch['origins']):,} particles ({time.perf_counter() - t0:.1f} s; "
+          "not added to the deposited power)")
 
 
 def _run_hybrid(scene, face_offsets, face_counts, sources, deposition_model, particle_batch_size,

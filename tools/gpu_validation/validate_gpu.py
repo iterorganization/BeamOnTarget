@@ -88,6 +88,16 @@ def _write_variant(raw, resolved, out_dir, beam_dir, new_engine, path):
     cfg["GPU_RAY_TRACING"] = bool(new_engine)                 # used in ray mode
     cfg["EM_FAST_ENGINE"] = bool(new_engine)                  # used in EM mode
     cfg["RUN_VISUALIZATION_AFTER_SIM"] = False              # no windows during validation
+    # Not compared by this script, and impact records force the GPU engine onto
+    # its slower hybrid path: switch both off, for the new and the standard runs.
+    cfg["TRAJECTORY_EXPORT_ENABLED"] = False
+    folders = {}
+    for folder, settings in (cfg.get("GEOMETRY_FOLDERS") or {}).items():
+        settings = dict(settings or {})
+        settings["save_impact_data"] = False
+        folders[folder] = settings
+    if folders:
+        cfg["GEOMETRY_FOLDERS"] = folders
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
 
