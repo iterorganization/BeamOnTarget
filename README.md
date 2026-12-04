@@ -26,7 +26,8 @@ output files — all from a graphical interface or the command line.
   ray-tracing backend for extremely fast intersection calculations.
 - **GPU Ray Tracing** — Optional NVIDIA GPU engine for ray mode (NVIDIA
   Warp): particles are generated, traced and summed on the GPU. A
-  1.28-billion-particle scenario runs in under a minute on an RTX A4000,
+  1.28-billion-particle scenario is traced in 9.5 s on an RTX A4000,
+  236x faster than the single-core CPU engine on a production case, and
   validated against CPU results (see [Faster simulations](#faster-simulations)).
 - **Parallel Processing** — Ray mode uses `NUM_CPU_CORES` worker processes;
   EM mode runs as many batches at once as the cores and free memory allow,
@@ -305,9 +306,37 @@ orientation bends; 1,280 beamlets, 1,000,000 particles per beamlet, i.e.
   difference between two GPU runs (e.g. 0.2 % on the main component,
   9 % on the exit scraper): the GPU reproduces the distribution of
   power, not only the totals.
-- **Speed.** A whole scenario run (loading the geometry, tracing,
-  writing all result files) took 0.6–1.1 min on the GPU, against about
-  8–9 min with the CPU engine on 4 cores.
+- **Speed.** Each whole scenario run (loading the geometry, tracing,
+  writing all result files) took 0.6–1.1 min on the GPU. Measured
+  speed-ups are below.
+
+### Benchmark
+
+One of those scenarios (1,280 beamlets, 1.28 billion particles), on an
+NVIDIA RTX A4000 and a 32-thread Intel Xeon (Ice Lake) workstation, measured
+with `tools/gpu_validation/benchmark.py`:
+
+| Engine | Tracing time | Whole run | Particles per second |
+|---|---|---|---|
+| CPU, 1 core (official engine; ignores `NUM_CPU_CORES` in ray mode) | 2,243 s (37 min) | 2,294 s (38 min) | 0.57 M/s |
+| CPU, 4 cores (`NUM_CPU_CORES` = 4) | 743 s (12 min) | 774 s (13 min) | 1.7 M/s |
+| **GPU, RTX A4000** | **9.5 s** | **43 s** | **135 M/s** |
+
+- **The GPU traces 236x faster than one core and 78x faster than four**
+  (whole run: 54x and 18x). Geometry loading (24 s) is now the largest part
+  of a GPU run.
+- **Same results.** On the component receiving 80 % of the beam, GPU and
+  CPU power maps differ by 0.24 % cell by cell, exactly the noise between
+  two GPU runs; component totals agree within 0.01 % on the three main
+  components.
+- **More particles for the same time.** The noise on the power map falls as
+  1/sqrt(particles), and the GPU keeps its pace as the count grows:
+
+| Particles per beamlet | Particles | GPU tracing time | Cell-by-cell noise on the main component |
+|---|---|---|---|
+| 1,000,000 | 1.28 billion | 9.5 s | 0.24 % |
+| 4,000,000 | 5.12 billion | 33 s | 0.13 % |
+| 10,000,000 | 12.8 billion | 81 s | 0.08 % |
 
 The fast EM engine was checked on the beamline example with a magnetic
 field (uniform and axial profiles): totals and cell-by-cell maps agree with
