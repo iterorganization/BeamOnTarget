@@ -6,7 +6,8 @@
 Validate the new engines against results you already have.
 
 Ray-mode configurations are rerun on the GPU engine ("GPU_RAY_TRACING"),
-EM-mode configurations on the fast compiled CPU engine ("EM_FAST_ENGINE").
+EM-mode configurations on the fast compiled CPU engine ("EM_FAST_ENGINE"),
+or with --em-gpu on the GPU EM engine ("EM_GPU_ENGINE").
 For every configuration given, the beam files in its PARTICLE_SOURCE_DIR are
 run again with the new engine (by default twice, A and B) with exactly the
 same settings otherwise, into a separate validation folder. Your existing
@@ -28,6 +29,7 @@ Options:
     --only NAME     only beam files whose name contains NAME (repeatable)
     --out DIR       where to write runs and the report (default GPU_VALIDATION_<date>)
     --dry-run       list what would run, run nothing
+    --em-gpu        EM-mode configurations: use the GPU EM engine (default: fast CPU engine)
 
 Report: <out>/report.md (readable) and <out>/report_objects.csv (every number).
 """
@@ -80,13 +82,17 @@ def _resolved_config(config_path):
     }
 
 
-def _write_variant(raw, resolved, out_dir, beam_dir, new_engine, path):
+EM_GPU = False       # set by --em-gpu
+
+
+def _write_variant(raw, resolved, out_dir, beam_dir, new_engine, path, overrides=None):
     cfg = dict(raw)
     cfg["PROJECT_FOLDER"] = resolved["PROJECT_FOLDER"]       # keep relative paths valid
     cfg["PARTICLE_SOURCE_DIR"] = beam_dir
     cfg["DETAILED_OUTPUT_DIR"] = out_dir
     cfg["GPU_RAY_TRACING"] = bool(new_engine)                 # used in ray mode
     cfg["EM_FAST_ENGINE"] = bool(new_engine)                  # used in EM mode
+    cfg["EM_GPU_ENGINE"] = bool(new_engine) and EM_GPU        # EM mode, with --em-gpu
     cfg["RUN_VISUALIZATION_AFTER_SIM"] = False              # no windows during validation
     # Not compared by this script, and impact records force the GPU engine onto
     # its slower hybrid path: switch both off, for the new and the standard runs.
@@ -98,6 +104,7 @@ def _write_variant(raw, resolved, out_dir, beam_dir, new_engine, path):
         folders[folder] = settings
     if folders:
         cfg["GEOMETRY_FOLDERS"] = folders
+    cfg.update(overrides or {})
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
 
@@ -126,6 +133,12 @@ def _log_facts(log_path):
         return facts
     if "Initializing fast EM engine" in text:
         facts["path"] = "fast EM (CPU)"
+    if "Initializing GPU EM engine" in text:
+        facts["path"] = "GPU EM"
+    m = re.search(r"GPU EM engine not used: (.*)", text)
+    if m:
+        facts["fallback"] = m.group(1).strip()
+        facts["path"] = "fast EM (GPU EM engine not used)"
     m = re.search(r"Fast EM engine not used: (.*)", text)
     if m:
         facts["fallback"] = m.group(1).strip()
@@ -267,7 +280,11 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--reuse", action="store_true",
                     help="keep runs already in --out (only rerun missing ones) and rewrite the report")
+    ap.add_argument("--em-gpu", action="store_true",
+                    help="EM-mode configurations: use the GPU EM engine instead of the fast CPU one")
     args = ap.parse_args(argv)
+    global EM_GPU
+    EM_GPU = bool(args.em_gpu)
 
     configs = list(args.configs)
     if args.configs_dir:
@@ -281,7 +298,7 @@ def main(argv=None):
     fast_ok, fast_desc = em_fast.status()
     print(f"GPU (ray mode): {gpu_desc}")
     print(f"Fast EM engine: {fast_desc}")
-    desc = f"ray mode: {gpu_desc}; EM mode: {fast_desc}"
+    desc = f"ray mode: {gpu_desc}; EM mode: " + (f"GPU EM engine ({gpu_desc})" if EM_GPU else fast_desc)
 
     stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     out_root = os.path.abspath(args.out or f"GPU_VALIDATION_{stamp}")

@@ -61,6 +61,10 @@ def trace_particle_batch_em_only(
     perf_stats=None,
     min_steps_per_gyro_orbit=None,
     run_stats=None,
+    max_deflection_per_step_deg=None,
+    max_reaction_prob_per_step=None,
+    pusher="kd",
+    fine_region=None,
 ):
     """
     Trace particles using EM integration ONLY (no mesh checks).
@@ -81,6 +85,19 @@ def trace_particle_batch_em_only(
     enough that a full step would cover an appreciable fraction of a
     gyro-orbit; weak-field regions keep the full step.  Smaller steps use up
     em_max_steps sooner.
+
+    Optional deflection limit (max_deflection_per_step_deg): each charged
+    particle's step is capped so that the magnetic and electric fields
+    together turn its velocity by at most that angle in one step,
+    dt <= theta / (|q/m| (|B| + |E|/|v|)). With a long em_step_length_m this
+    keeps long steps in weak fields and short ones where the fields are
+    strong (e.g. inside the RID).
+
+    Optional reaction-probability limit (max_reaction_prob_per_step): each
+    step is capped so that the chance of a reaction during it is at most p,
+    dt <= -ln(1-p) / rate, with the rate at the start of the step. At most
+    one reaction is sampled per step, so this keeps long steps accurate in
+    dense gas.
 
     If *run_stats* is a dict, "active_at_end" is set to the ids of the
     particles still in flight after the last step (em_max_steps ran out).
@@ -104,6 +121,17 @@ def trace_particle_batch_em_only(
     max_gyro_angle_per_step_rad = (
         2.0 * np.pi / float(min_steps_per_gyro_orbit)
         if min_steps_per_gyro_orbit is not None and min_steps_per_gyro_orbit > 0
+        else None
+    )
+
+    max_deflection_rad = (
+        np.deg2rad(float(max_deflection_per_step_deg))
+        if max_deflection_per_step_deg is not None and max_deflection_per_step_deg > 0
+        else None
+    )
+    log_keep = (
+        -np.log1p(-float(max_reaction_prob_per_step))
+        if max_reaction_prob_per_step is not None and 0 < max_reaction_prob_per_step < 1
         else None
     )
 
@@ -206,6 +234,18 @@ def trace_particle_batch_em_only(
         jitter = rng.uniform(0.9, 1.1, size=active_idx.size)
         dt = (em_step_length_m * jitter) / speed_safe
 
+        if fine_region is not None:
+            # Fine-step region: any step whose straight path would touch the box
+            # is shortened to the fine step length (same jitter).
+            f_lo, f_hi, f_step = fine_region
+            v_safe = np.where(np.abs(v) < 1e-300, 1e-300, v)
+            ta = (f_lo - p) / v_safe
+            tb = (f_hi - p) / v_safe
+            t_in = np.max(np.minimum(ta, tb), axis=1)
+            t_out = np.min(np.maximum(ta, tb), axis=1)
+            touch = (np.maximum(t_in, 0.0) <= np.minimum(t_out, dt))
+            dt = np.where(touch, np.minimum(dt, (f_step * jitter) / speed_safe), dt)
+
         e_field, b_field = field_provider.sample(p, particle_time[active_idx])
         q_over_m = (q_state * ELEMENTARY_CHARGE_C) / np.maximum(m, 1e-30)
 
@@ -223,11 +263,39 @@ def trace_particle_batch_em_only(
                 np.inf)
             dt = np.minimum(dt, dt_cyclotron)
 
+        if max_deflection_rad is not None:
+            # Turn rate of the velocity from B (gyration) and E (|q/m| |E| / |v|).
+            b_mag = np.sqrt(np.einsum('ij,ij->i', b_field, b_field))
+            e_mag = np.sqrt(np.einsum('ij,ij->i', e_field, e_field))
+            turn = np.abs(q_over_m) * (b_mag + e_mag / speed_safe)
+            dt_defl = np.where(
+                (turn > 0) & (q_state != 0),
+                max_deflection_rad * (jitter / 1.1) / np.maximum(turn, 1e-300),
+                np.inf)
+            dt = np.minimum(dt, dt_defl)
+
+        if log_keep is not None:
+            rate0 = reaction_model.total_rate_s(q_state, m, p, v)
+            dt_react = np.where(
+                rate0 > 0,
+                log_keep * (jitter / 1.1) / np.maximum(rate0, 1e-300),
+                np.inf)
+            dt = np.minimum(dt, dt_react)
+
+        dkd = pusher == "dkd"
+        if dkd:
+            # Drift-kick-drift: the kick uses the fields at the half-drift point,
+            # which keeps second order accuracy with a step that changes every step.
+            p_half = p + v * (0.5 * dt)[:, np.newaxis]
+            e_field, b_field = field_provider.sample(p_half, particle_time[active_idx] + 0.5 * dt)
         v_next = boris_push(v, q_over_m, dt, e_field, b_field)
 
         # Boris conserves speed, so the step length is speed*dt: em_step_length_m
-        # (with jitter), or less where the gyro-orbit cap above shrank dt.
-        p_next = p + v_next * dt[:, np.newaxis]
+        # (with jitter), or less where a step limit above shrank dt.
+        if dkd:
+            p_next = p + (v + v_next) * (0.5 * dt)[:, np.newaxis]
+        else:
+            p_next = p + v_next * dt[:, np.newaxis]
         if not np.all(valid):
             p_next[~valid] = p[~valid]  # zero-speed particles stay in place
 
@@ -270,7 +338,21 @@ def trace_particle_batch_em_only(
                     # using the post-collision charge state; currently the step is truncated at
                     # the sampled collision point and continuation happens on the next iteration.
                     cdt = np.minimum(np.maximum(cdt, 0.0), dt_live)
-                    p_collision_live = p_start_live + v_live * cdt[:, np.newaxis]
+                    if dkd:
+                        v_before = v[valid & (~out_of_bounds)]
+                        early = cdt < 0.5 * dt_live
+                        p_collision_live = np.where(
+                            early[:, np.newaxis],
+                            p_start_live + v_before * cdt[:, np.newaxis],
+                            p_start_live + v_before * (0.5 * dt_live)[:, np.newaxis]
+                            + v_live * (cdt - 0.5 * dt_live)[:, np.newaxis])
+                        # a reaction before the half step happens before the kick
+                        undo = collided & early
+                        if np.any(undo):
+                            v_next_valid_view = np.flatnonzero(valid & (~out_of_bounds))[undo]
+                            v_next[v_next_valid_view] = v_before[undo]
+                    else:
+                        p_collision_live = p_start_live + v_live * cdt[:, np.newaxis]
                     p_end_live = p_next[valid & (~out_of_bounds)].copy()
                     p_end_live[collided] = p_collision_live[collided]
 

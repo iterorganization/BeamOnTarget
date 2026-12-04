@@ -275,7 +275,7 @@ Results are saved as `.vtp` files in the output directory (default
 
 ## Faster simulations
 
-BeamOnTarget has three optional accelerations. Each is switched on per
+BeamOnTarget has four optional accelerations. Each is switched on per
 configuration, falls back to the standard engine (saying why in the log)
 when it cannot run, and gives results that agree with the standard engine
 within Monte Carlo noise.
@@ -284,7 +284,8 @@ within Monte Carlo noise.
 |---|---|---|---|
 | Ray | *Use GPU (ray tracing)* / `"GPU_RAY_TRACING": true` | NVIDIA GPU, `pip install warp-lang` | Generates, traces and sums every particle on the GPU; only one power value per triangle comes back. |
 | Ray | `NUM_CPU_CORES` | — | CPU engine on that many worker processes (each with its own Embree scene and particle generation). |
-| EM | *Fast EM engine* / `"EM_FAST_ENGINE": true` | `pip install numba` | Compiled per-particle push in cache-sized chunks: ~3x faster per core, ~1/4 of the memory, scales with cores. Not yet with reactions or 3D grid field files. |
+| EM | *Fast EM engine* / `"EM_FAST_ENGINE": true` | `pip install numba` | Compiled per-particle push (fields and beam-gas reactions) in cache-sized chunks: ~3x faster per core, ~1/4 of the memory, scales with cores. Not yet with 3D grid field files. |
+| EM | *GPU EM engine* / `"EM_GPU_ENGINE": true` | NVIDIA GPU, `pip install warp-lang numba` | One GPU thread per particle: sampling, fields, reactions, mesh hits and power sums on the GPU. Falls back to the fast EM engine. |
 | EM | `NUM_CPU_CORES` | — | Runs as many batches at once as the cores and the free RAM allow; the log shows the memory estimate behind the choice. |
 
 Install both optional packages with `pip install -e .[gpu,fast]` (or
@@ -343,6 +344,56 @@ field (uniform and axial profiles): totals and cell-by-cell maps agree with
 the standard EM engine within run-to-run noise, at about 3x the speed per
 core and a quarter of the memory.
 
+With beam-gas reactions (H⁻ stripping, H⁰ ionisation, H⁺ charge exchange)
+and the RID field on the same example, the three EM engines agree within
+noise (8 runs each, standard vs GPU kernel: largest gap 0.08 %, chi² 17 for
+11 components). The fast engine is ~2.7x faster than the standard one on the
+same cores.
+
+### EM accuracy: pusher and step length
+
+The standard EM pusher is *kick-drift*: the field is read at the start of a
+step, then the particle moves a full step with the new velocity. Because
+every step has a random length (±10 % jitter, used to avoid beating against
+the mesh), this scheme is only **first order** in the step length: its error
+falls in proportion to the step, not to its square.
+
+`"EM_PUSHER": "dkd"` (GUI: *Pusher*) uses *drift-kick-drift* instead: half
+a drift, the Boris kick with the field at that mid-point, then the other half.
+It is second order whatever the step lengths, at the same cost per step.
+`"kd"` stays the default so that existing results are reproduced.
+
+A fine-step region shortens only the steps that touch a box, e.g. around the
+RID where the electric field is strong and switches sign between channels:
+`EM_FINE_REGION_MIN_CORNER_M`, `EM_FINE_REGION_MAX_CORNER_M`,
+`EM_FINE_STEP_LENGTH_M` (GUI: *Fine region*, *Fine step*). Steps are long
+elsewhere and short in the box.
+
+Measured on the beamline example (RID at 20 kV, test magnetic-field
+profiles, beam-gas reactions), against a converged reference
+(drift-kick-drift, 0.0125–0.025 m). Deviation = power-weighted RMS over the
+11 components (two-run noise of the reference: 0.08 %):
+
+| Pusher, step | Deviation | Worst component | Run time (fast engine, 2 threads) |
+|---|---|---|---|
+| kick-drift, 0.1 m (common setting) | 1.9 % | 4–5 % (RID, scraper) | 10 s |
+| kick-drift, 0.025 m | 0.5 % | 1–5 % | 30 s |
+| drift-kick-drift, 0.1 m | 0.1–0.3 % | ≤ 1.2 % | 11 s |
+| **drift-kick-drift, 0.5 m, 0.05 m in the RID box** | **0.2–0.3 %** | ≤ 1.7 % | **6 s** |
+
+Kick-drift needs much shorter steps to converge; drift-kick-drift with a
+fine-step region is both faster and closer to the converged answer. The
+adaptive limits `EM_MAX_DEFLECTION_PER_STEP_DEG` and
+`EM_MAX_REACTION_PROB_PER_STEP` remain available; reactions themselves are
+sampled exactly (exponential event times, step cut at the reaction) and do
+not need short steps.
+
+These numbers depend on the fields: check a case of your own with
+`tools/gpu_validation/em_step_study.py` (Windows: `run_em_step_study.bat`),
+which runs one beam file with a converged reference (twice, for the noise),
+your settings, drift-kick-drift, and drift-kick-drift with a fine-step box
+around the RID, and reports the deviation and time of each.
+
 ### Check and measure on your own cases
 
 Both tools rerun your existing configurations in their own output folders;
@@ -353,7 +404,8 @@ your configurations and results are never modified.
   given configurations with the new engine, twice, and compares them with
   the results you already have. Its `report.md` gives, per component, the
   gap to your results next to the gap between the two new runs, and a
-  PASS/CHECK verdict.
+  PASS/CHECK verdict. EM configurations use the fast EM engine, or the GPU
+  EM engine with `--em-gpu`.
 - `tools/gpu_validation/benchmark.py` (Windows: `run_benchmark.bat`) runs one
   scenario on the GPU, on the multi-core CPU engine and, optionally, on one
   core, and reports the time of each phase, the speed-up, the GPU-vs-CPU

@@ -627,11 +627,65 @@ class SimGUI(tk.Tk):
             row=r, column=2, columnspan=2, sticky="w", padx=(24, 0))
 
         r += 1
+        ttk.Label(em_card, text="Max deflection per step (deg):", style="Card.TLabel").grid(
+            row=r, column=0, sticky="w", pady=4)
+        self.var_em_max_defl = tk.DoubleVar(value=self.cfg.get("EM_MAX_DEFLECTION_PER_STEP_DEG", 0.0))
+        ttk.Entry(em_card, textvariable=self.var_em_max_defl, width=12).grid(
+            row=r, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(em_card, text="Max reaction prob. per step:", style="Card.TLabel").grid(
+            row=r, column=2, sticky="w", padx=(24, 0), pady=4)
+        self.var_em_max_rprob = tk.DoubleVar(value=self.cfg.get("EM_MAX_REACTION_PROB_PER_STEP", 0.0))
+        ttk.Entry(em_card, textvariable=self.var_em_max_rprob, width=12).grid(
+            row=r, column=3, sticky="w", padx=(8, 0))
+
+        r += 1
+        ttk.Label(em_card, text="adaptive step limits (0 = off); optional with the dkd pusher below",
+                  style="Card.TLabel", foreground=self._colours["dim"]).grid(
+            row=r, column=0, columnspan=4, sticky="w")
+
+        r += 1
+        ttk.Label(em_card, text="Pusher:", style="Card.TLabel").grid(
+            row=r, column=0, sticky="w", pady=4)
+        self.var_em_pusher = tk.StringVar(value=str(self.cfg.get("EM_PUSHER", "kd") or "kd"))
+        ttk.Combobox(em_card, textvariable=self.var_em_pusher, values=["kd", "dkd"],
+                     state="readonly", width=8).grid(row=r, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(em_card, text="Fine step (m):", style="Card.TLabel").grid(
+            row=r, column=2, sticky="w", padx=(24, 0), pady=4)
+        self.var_em_fine_step = tk.DoubleVar(value=self.cfg.get("EM_FINE_STEP_LENGTH_M", 0.0) or 0.0)
+        ttk.Entry(em_card, textvariable=self.var_em_fine_step, width=12).grid(
+            row=r, column=3, sticky="w", padx=(8, 0))
+
+        r += 1
+        ttk.Label(em_card, text="Fine region min (x, y, z):", style="Card.TLabel").grid(
+            row=r, column=0, sticky="w", pady=4)
+        fmin = self.cfg.get("EM_FINE_REGION_MIN_CORNER_M")
+        self.var_em_fine_min = tk.StringVar(value=", ".join(str(x) for x in fmin) if fmin else "")
+        ttk.Entry(em_card, textvariable=self.var_em_fine_min, width=20).grid(
+            row=r, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(em_card, text="Fine region max (x, y, z):", style="Card.TLabel").grid(
+            row=r, column=2, sticky="w", padx=(24, 0), pady=4)
+        fmax = self.cfg.get("EM_FINE_REGION_MAX_CORNER_M")
+        self.var_em_fine_max = tk.StringVar(value=", ".join(str(x) for x in fmax) if fmax else "")
+        ttk.Entry(em_card, textvariable=self.var_em_fine_max, width=20).grid(
+            row=r, column=3, sticky="w", padx=(8, 0))
+
+        r += 1
+        ttk.Label(em_card, text="dkd = field at mid-step (recommended). Fine region: steps touching this box "
+                                "use the fine step, e.g. around the RID (fine step 0 = off)",
+                  style="Card.TLabel", foreground=self._colours["dim"]).grid(
+            row=r, column=0, columnspan=4, sticky="w")
+
+        r += 1
         # Compiled per-particle EM engine (engine/em_fast.py; needs 'pip install numba')
         self.var_em_fast = tk.BooleanVar(value=bool(self.cfg.get("EM_FAST_ENGINE", False)))
         ttk.Checkbutton(em_card, text="Fast EM engine (compiled, needs numba)",
                         variable=self.var_em_fast, style="Card.TCheckbutton").grid(
             row=r, column=0, columnspan=2, sticky="w", pady=4)
+        # EM engine on the GPU (engine/em_gpu.py; needs 'pip install warp-lang')
+        self.var_em_gpu = tk.BooleanVar(value=bool(self.cfg.get("EM_GPU_ENGINE", False)))
+        ttk.Checkbutton(em_card, text="GPU EM engine (needs warp-lang)",
+                        variable=self.var_em_gpu, style="Card.TCheckbutton").grid(
+            row=r, column=2, columnspan=2, sticky="w", padx=(24, 0), pady=4)
 
         em_card.columnconfigure(1, weight=1)
         em_card.columnconfigure(3, weight=1)
@@ -958,6 +1012,15 @@ class SimGUI(tk.Tk):
         d["EM_BVH_CHECKPOINT_DISTANCE_M"] = self.var_em_checkpoint.get()
         d["EM_MIN_STEPS_PER_GYRO_ORBIT"] = self.var_em_min_gyro_steps.get()
         d["EM_FAST_ENGINE"] = bool(self.var_em_fast.get())
+        d["EM_GPU_ENGINE"] = bool(self.var_em_gpu.get())
+        d["EM_MAX_DEFLECTION_PER_STEP_DEG"] = self.var_em_max_defl.get()
+        d["EM_MAX_REACTION_PROB_PER_STEP"] = self.var_em_max_rprob.get()
+        d["EM_PUSHER"] = (self.var_em_pusher.get() or "kd").strip().lower()
+        d["EM_FINE_STEP_LENGTH_M"] = self.var_em_fine_step.get()
+        d["EM_FINE_REGION_MIN_CORNER_M"] = (self._parse_vec3(self.var_em_fine_min.get())
+                                            if self.var_em_fine_min.get().strip() else None)
+        d["EM_FINE_REGION_MAX_CORNER_M"] = (self._parse_vec3(self.var_em_fine_max.get())
+                                            if self.var_em_fine_max.get().strip() else None)
         d["EM_BOUNDING_BOX_MIN_CORNER_M"] = self._parse_vec3(self.var_bbox_min.get())
         d["EM_BOUNDING_BOX_MAX_CORNER_M"] = self._parse_vec3(self.var_bbox_max.get())
         # External field - delegate to FieldsTab
@@ -1057,6 +1120,15 @@ class SimGUI(tk.Tk):
         self.var_em_checkpoint.set(c.get("EM_BVH_CHECKPOINT_DISTANCE_M", 1.0))
         self.var_em_min_gyro_steps.set(c.get("EM_MIN_STEPS_PER_GYRO_ORBIT", 0))
         self.var_em_fast.set(bool(c.get("EM_FAST_ENGINE", False)))
+        self.var_em_gpu.set(bool(c.get("EM_GPU_ENGINE", False)))
+        self.var_em_max_defl.set(c.get("EM_MAX_DEFLECTION_PER_STEP_DEG", 0.0))
+        self.var_em_max_rprob.set(c.get("EM_MAX_REACTION_PROB_PER_STEP", 0.0))
+        self.var_em_pusher.set(str(c.get("EM_PUSHER", "kd") or "kd"))
+        self.var_em_fine_step.set(c.get("EM_FINE_STEP_LENGTH_M", 0.0) or 0.0)
+        fmin = c.get("EM_FINE_REGION_MIN_CORNER_M")
+        self.var_em_fine_min.set(", ".join(str(x) for x in fmin) if fmin else "")
+        fmax = c.get("EM_FINE_REGION_MAX_CORNER_M")
+        self.var_em_fine_max.set(", ".join(str(x) for x in fmax) if fmax else "")
         bbox_min = c.get("EM_BOUNDING_BOX_MIN_CORNER_M") or [0.0, -0.5, -1.3]
         self.var_bbox_min.set(f"{bbox_min[0]}, {bbox_min[1]}, {bbox_min[2]}")
         bbox_max = c.get("EM_BOUNDING_BOX_MAX_CORNER_M") or [13.0, 0.5, 0.8]

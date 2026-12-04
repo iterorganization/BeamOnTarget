@@ -82,6 +82,13 @@ def _build_dict():
         "EM_BOUNDING_BOX_MAX_CORNER_M": EM_BOUNDING_BOX_MAX_CORNER_M,
         "EM_BVH_CHECKPOINT_DISTANCE_M": EM_BVH_CHECKPOINT_DISTANCE_M,
         "EM_MIN_STEPS_PER_GYRO_ORBIT": EM_MIN_STEPS_PER_GYRO_ORBIT,
+        "EM_MAX_DEFLECTION_PER_STEP_DEG": EM_MAX_DEFLECTION_PER_STEP_DEG,
+        "EM_MAX_REACTION_PROB_PER_STEP": EM_MAX_REACTION_PROB_PER_STEP,
+        "EM_GPU_ENGINE": EM_GPU_ENGINE,
+        "EM_PUSHER": EM_PUSHER,
+        "EM_FINE_REGION_MIN_CORNER_M": EM_FINE_REGION_MIN_CORNER_M,
+        "EM_FINE_REGION_MAX_CORNER_M": EM_FINE_REGION_MAX_CORNER_M,
+        "EM_FINE_STEP_LENGTH_M": EM_FINE_STEP_LENGTH_M,
         "V_RID_V": V_RID_V,
         "DENSITY_DIRECTION": DENSITY_DIRECTION,
         "EXTERNAL_FIELD": EXTERNAL_FIELD,
@@ -149,6 +156,20 @@ def _apply(d):
     # Adaptive step: shorten EM_STEP_LENGTH_M where the local B would resolve a
     # gyro-orbit in fewer than this many steps (0 = off, fixed step length).
     g["EM_MIN_STEPS_PER_GYRO_ORBIT"] = d.get("EM_MIN_STEPS_PER_GYRO_ORBIT", 0)
+    # Adaptive step (0 = off): max turn of the velocity per step [deg] from B and E
+    # together, and max reaction probability per step.
+    g["EM_MAX_DEFLECTION_PER_STEP_DEG"] = float(d.get("EM_MAX_DEFLECTION_PER_STEP_DEG", 0) or 0)
+    g["EM_MAX_REACTION_PROB_PER_STEP"] = float(d.get("EM_MAX_REACTION_PROB_PER_STEP", 0) or 0)
+    # EM mode on an NVIDIA GPU (engine/em_gpu.py, needs warp-lang); falls back to the CPU.
+    g["EM_GPU_ENGINE"] = bool(d.get("EM_GPU_ENGINE", False))
+    # Pusher: "kd" = kick-drift, field at the step start (original behaviour);
+    # "dkd" = drift-kick-drift, field at mid-step (second order, much more
+    # accurate with large or variable steps).
+    g["EM_PUSHER"] = str(d.get("EM_PUSHER", "kd") or "kd").lower()
+    # Fine-step region (box): steps touching it use EM_FINE_STEP_LENGTH_M (0 = off).
+    g["EM_FINE_REGION_MIN_CORNER_M"] = d.get("EM_FINE_REGION_MIN_CORNER_M", None)
+    g["EM_FINE_REGION_MAX_CORNER_M"] = d.get("EM_FINE_REGION_MAX_CORNER_M", None)
+    g["EM_FINE_STEP_LENGTH_M"] = float(d.get("EM_FINE_STEP_LENGTH_M", 0) or 0)
     g["V_RID_V"]                    = d.get("V_RID_V", 20e3)
     g["DENSITY_DIRECTION"]          = d.get(
         "DENSITY_DIRECTION",

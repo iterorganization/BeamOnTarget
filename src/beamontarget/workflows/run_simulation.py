@@ -63,6 +63,8 @@ def _resolve_config_relative_paths(config_path):
 def _engine_label(tracking_mode):
     if tracking_mode == "ray":
         return "ray-gpu" if getattr(config, "GPU_RAY_TRACING", False) else "ray-cpu"
+    if getattr(config, "EM_GPU_ENGINE", False):
+        return "em-gpu"
     return "em-fast" if getattr(config, "EM_FAST_ENGINE", False) else "em-standard"
 
 
@@ -173,7 +175,10 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
             em_step_length_m=config.EM_STEP_LENGTH_M,
         )
         em_engine = engine.run_simulation_em_track_then_bvh
-        if getattr(config, "EM_FAST_ENGINE", False):
+        if getattr(config, "EM_GPU_ENGINE", False):
+            from beamontarget.engine import em_gpu
+            em_engine = em_gpu.run_simulation_em_gpu    # falls back to the fast or standard engine itself
+        elif getattr(config, "EM_FAST_ENGINE", False):
             from beamontarget.engine import em_fast
             em_engine = em_fast.run_simulation_em_fast  # falls back to the standard engine itself
         deposited_power, impact_data, per_species_power = em_engine(
@@ -196,6 +201,12 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
             max_impact_records=max_impact_records_per_mesh,
             em_bvh_checkpoint_distance_m=config.EM_BVH_CHECKPOINT_DISTANCE_M,
             em_min_steps_per_gyro_orbit=config.EM_MIN_STEPS_PER_GYRO_ORBIT,
+            em_max_deflection_per_step_deg=getattr(config, "EM_MAX_DEFLECTION_PER_STEP_DEG", 0) or None,
+            em_max_reaction_prob_per_step=getattr(config, "EM_MAX_REACTION_PROB_PER_STEP", 0) or None,
+            em_pusher=getattr(config, "EM_PUSHER", "kd"),
+            em_fine_region_min_m=getattr(config, "EM_FINE_REGION_MIN_CORNER_M", None),
+            em_fine_region_max_m=getattr(config, "EM_FINE_REGION_MAX_CORNER_M", None),
+            em_fine_step_length_m=getattr(config, "EM_FINE_STEP_LENGTH_M", 0) or None,
             **trajectory_kwargs,
         )
     else:
