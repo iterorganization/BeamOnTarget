@@ -541,12 +541,22 @@ class SimGUI(tk.Tk):
             variable=self.var_reactions_enabled, style="Card.TCheckbutton")
         self._reactions_check.pack(side="left", padx=(16, 0))
 
+        # Ray mode on an NVIDIA GPU (needs 'pip install warp-lang'; falls back to CPU)
+        self.var_gpu_ray = tk.BooleanVar(value=bool(self.cfg.get("GPU_RAY_TRACING", False)))
+        self._gpu_check = ttk.Checkbutton(
+            mode_frame, text="Use GPU (ray tracing)",
+            variable=self.var_gpu_ray, style="Card.TCheckbutton")
+        self._gpu_check.pack(side="left", padx=(16, 0))
+        if raw_mode == "em_track_then_bvh":
+            self._gpu_check.configure(state="disabled")
+
         mode_frame.grid(row=row, column=1, sticky="w", padx=(8, 0))
 
         def _on_mode_change(*_):
             is_em = self.var_tracking_mode.get() == "EM Tracing"
             state = "normal" if is_em else "disabled"
             self._reactions_check.configure(state=state)
+            self._gpu_check.configure(state="disabled" if is_em else "normal")
             if not is_em:
                 self.var_reactions_enabled.set(False)
             for child in self._em_card.winfo_children():
@@ -615,6 +625,13 @@ class SimGUI(tk.Tk):
         ttk.Label(em_card, text="shortens the step in strong B fields (0 = off; e.g. 20)",
                   style="Card.TLabel", foreground=self._colours["dim"]).grid(
             row=r, column=2, columnspan=2, sticky="w", padx=(24, 0))
+
+        r += 1
+        # Compiled per-particle EM engine (engine/em_fast.py; needs 'pip install numba')
+        self.var_em_fast = tk.BooleanVar(value=bool(self.cfg.get("EM_FAST_ENGINE", False)))
+        ttk.Checkbutton(em_card, text="Fast EM engine (compiled, needs numba)",
+                        variable=self.var_em_fast, style="Card.TCheckbutton").grid(
+            row=r, column=0, columnspan=2, sticky="w", pady=4)
 
         em_card.columnconfigure(1, weight=1)
         em_card.columnconfigure(3, weight=1)
@@ -932,6 +949,7 @@ class SimGUI(tk.Tk):
         # Tracking method
         is_em = self.var_tracking_mode.get() == "EM Tracing"
         d["TRACKING_MODE"] = "em_track_then_bvh" if is_em else "ray"
+        d["GPU_RAY_TRACING"] = bool(self.var_gpu_ray.get())
         # EM settings
         d["EM_STEP_LENGTH_M"] = self.var_em_step.get()
         d["EM_MAX_STEPS"] = self.var_em_max_steps.get()
@@ -939,6 +957,7 @@ class SimGUI(tk.Tk):
         d["EM_MIN_ENERGY_EV"] = float(v) if v else None
         d["EM_BVH_CHECKPOINT_DISTANCE_M"] = self.var_em_checkpoint.get()
         d["EM_MIN_STEPS_PER_GYRO_ORBIT"] = self.var_em_min_gyro_steps.get()
+        d["EM_FAST_ENGINE"] = bool(self.var_em_fast.get())
         d["EM_BOUNDING_BOX_MIN_CORNER_M"] = self._parse_vec3(self.var_bbox_min.get())
         d["EM_BOUNDING_BOX_MAX_CORNER_M"] = self._parse_vec3(self.var_bbox_max.get())
         # External field - delegate to FieldsTab
@@ -1015,6 +1034,7 @@ class SimGUI(tk.Tk):
         rm = c.get("REACTION_MODEL", {})
         reactions_on = rm.get("type", "none") not in ("none", "off", "null")
         self.var_reactions_enabled.set(reactions_on and raw_mode == "em_track_then_bvh")
+        self.var_gpu_ray.set(bool(c.get("GPU_RAY_TRACING", False)))
         # General - engine
         self.var_project_folder.set(c.get("PROJECT_FOLDER", os.path.dirname(self._active_config_path)))
         self.var_cpu.set(c.get("NUM_CPU_CORES", 1))
@@ -1036,6 +1056,7 @@ class SimGUI(tk.Tk):
         self.var_em_min_energy.set(str(v) if v is not None else "")
         self.var_em_checkpoint.set(c.get("EM_BVH_CHECKPOINT_DISTANCE_M", 1.0))
         self.var_em_min_gyro_steps.set(c.get("EM_MIN_STEPS_PER_GYRO_ORBIT", 0))
+        self.var_em_fast.set(bool(c.get("EM_FAST_ENGINE", False)))
         bbox_min = c.get("EM_BOUNDING_BOX_MIN_CORNER_M") or [0.0, -0.5, -1.3]
         self.var_bbox_min.set(f"{bbox_min[0]}, {bbox_min[1]}, {bbox_min[2]}")
         bbox_max = c.get("EM_BOUNDING_BOX_MAX_CORNER_M") or [13.0, 0.5, 0.8]

@@ -23,6 +23,7 @@ from beamontarget.interactions.field_provider import create_field_provider
 from beamontarget.interactions.reactions import create_reaction_model
 from beamontarget.interactions.em_tracker_v2 import trace_particle_batch_em_only, SEGMENT_DTYPE
 from beamontarget.engine.trajectory_intersector import intersect_trajectory_segments_bvh
+from beamontarget.engine.memory_budget import choose_em_workers, memory_is_tight
 from beamontarget.io.trajectory_export import TrajectoryRecorder, OriginQuotaTracker
 
 def _empty_particle_batch():
@@ -637,7 +638,7 @@ def run_simulation_em_track_then_bvh(
     available_cores = os.cpu_count() or 1
     n_jobs = available_cores if (num_cpu_cores == -1) else max(1, int(num_cpu_cores))
     print("\nInitializing Two-Phase EM BVH simulation engine...")
-    print(f"  - Using {n_jobs} threads (available cores: {available_cores}).")
+    print(f"  - Requested {n_jobs} threads (available cores: {available_cores}).")
     print(f"  - Target particle batch size: {int(particle_batch_size)}")
     print(f"  - Step length: {em_step_length_m:.3e} m, max steps: {int(em_max_steps)}")
     if em_min_steps_per_gyro_orbit is not None and em_min_steps_per_gyro_orbit > 0:
@@ -819,20 +820,39 @@ def run_simulation_em_track_then_bvh(
 
     total_out_of_steps = 0
 
-    # Cap concurrency: EM workers are memory-heavy (trajectory storage)
-    effective_workers = min(n_jobs, max(total_batches, 1), 4)
-    # Feed batches lazily: only keep 'effective_workers' batches in flight at once
+    # EM workers are memory-heavy (trajectory segments between BVH checkpoints),
+    # so run as many batches at once as NUM_CPU_CORES asks for *and* free RAM allows.
+    effective_workers, per_batch_bytes, mem_msg = choose_em_workers(
+        n_jobs, total_batches, particle_batch_size, em_step_length_m, em_max_steps,
+        bvh_checkpoint_steps)
+    print(mem_msg)
+    max_in_flight = effective_workers * 2  # running + one queued per worker
+    memory_waits = 0
+    # Feed batches lazily: only keep a bounded number of batches in flight at once
     with ThreadPoolExecutor(max_workers=effective_workers) as executor:
         futures = {}
         batch_iter = _iter_particle_batches(particle_sources_list, particle_batch_size)
         batches_submitted = 0
+        batches_exhausted = False
+
+        def _top_up():
+            """Submit batches until the pipeline is full, unless RAM is running short."""
+            nonlocal batches_submitted, batches_exhausted, memory_waits
+            while not batches_exhausted and len(futures) < max_in_flight:
+                # Always keep at least one batch going, so the run cannot stall.
+                if futures and memory_is_tight(per_batch_bytes):
+                    memory_waits += 1
+                    return
+                try:
+                    next_batch = next(batch_iter)
+                except StopIteration:
+                    batches_exhausted = True
+                    return
+                futures[executor.submit(_process_particle_batch_em, next_batch, batches_submitted)] = None
+                batches_submitted += 1
 
         # Prime the pool with initial batches
-        for batch in batch_iter:
-            futures[executor.submit(_process_particle_batch_em, batch, batches_submitted)] = None
-            batches_submitted += 1
-            if batches_submitted >= effective_workers * 2:
-                break
+        _top_up()
 
         with tqdm(total=total_batches, desc="Processing Particle Batches") as pbar:
             while futures:
@@ -863,13 +883,11 @@ def run_simulation_em_track_then_bvh(
                             perf_totals[key] += chunk_perf.get(key, 0.0)
                     pbar.update(1)
 
-                    # Submit next batch from the generator to keep pipeline full
-                    try:
-                        next_batch = next(batch_iter)
-                        futures[executor.submit(_process_particle_batch_em, next_batch, batches_submitted)] = None
-                        batches_submitted += 1
-                    except StopIteration:
-                        pass
+                    # Submit next batch(es) from the generator to keep pipeline full
+                    _top_up()
+
+    if memory_waits:
+        print(f"  - Memory: held back new batches {memory_waits} time(s) because free RAM ran low.")
 
     _save_trajectory_export(trajectory_recorder, trajectory_export_dir)
 
