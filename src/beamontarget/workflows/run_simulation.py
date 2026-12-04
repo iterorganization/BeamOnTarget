@@ -19,6 +19,7 @@ import trimesh
 import numpy as np
 import os
 import glob
+import time
 from beamontarget import config
 from beamontarget.geometry import geometry
 from beamontarget.particles import particles
@@ -59,11 +60,27 @@ def _resolve_config_relative_paths(config_path):
     config.GEOMETRY_FOLDERS = resolved_folders
 
 
+def _engine_label(tracking_mode):
+    if tracking_mode == "ray":
+        return "ray-gpu" if getattr(config, "GPU_RAY_TRACING", False) else "ray-cpu"
+    return "em-fast" if getattr(config, "EM_FAST_ENGINE", False) else "em-standard"
+
+
+def _print_timing(name, tracking_mode, n_particles, t_start, t_engine, t_output, t_smooth, t_end):
+    """One machine-readable line per beam configuration (read by tools/benchmark)."""
+    prep, eng, out, smo = t_engine - t_start, t_output - t_engine, t_smooth - t_output, t_end - t_smooth
+    rate = n_particles / eng / 1e6 if eng > 0 else 0.0
+    print(f"\nTIMING beam={name} engine={_engine_label(tracking_mode)} particles={n_particles} "
+          f"prepare_s={prep:.2f} engine_s={eng:.2f} output_s={out:.2f} smoothing_s={smo:.2f} "
+          f"total_s={t_end - t_start:.2f} engine_Mparticles_per_s={rate:.3f}")
+
+
 def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
     """
     The main simulation workflow for a SINGLE run.
     It takes a specific particle file and an output subfolder as arguments.
     """
+    t_start = time.perf_counter()
     if particle_source_file:
         print(f"\n--- Starting Simulation for Beam Config: '{os.path.basename(particle_source_file)}' ---")
     else:
@@ -119,7 +136,9 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
 
     # --- Engine Selection Logic ---
     tracking_mode = str(getattr(config, "TRACKING_MODE", "ray")).strip().lower()
-    
+    n_particles = sum(int(getattr(s, "num_particles", 0)) for s in particle_sources_list)
+    t_engine = time.perf_counter()
+
     if tracking_mode == "ray":
         ray_engine = engine.run_simulation_single_hit
         if getattr(config, "GPU_RAY_TRACING", False):
@@ -185,6 +204,7 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
             "Supported modes: 'ray', 'em_track_then_bvh'"
         )
 
+    t_output = time.perf_counter()
     # --- Handle Outputs, saving to the specified subfolder ---
     if config.SAVE_PARAVIEW_FILES and any(save_details_flags):
         output.save_paraview_reports(original_meshes, deposited_power, object_names, save_details_flags,
@@ -210,6 +230,7 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
         print("         Please use post_process.py to view results after the run completes.")
 
     print(f"\n--- Finished Simulation for: '{os.path.basename(particle_source_file) if particle_source_file else 'fallback_run'}' ---")
+    t_smooth = time.perf_counter()
 
     # --- NEW: Automatic call to the batch smoother ---
     if config.RUN_SMOOTHER_AFTER_SIM:
@@ -237,6 +258,10 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
             except Exception as e:
                 print(f"An error occurred during report generation: {e}")
             print("--- Report Generation Finished ---")
+
+    _print_timing(output_subfolder, tracking_mode, n_particles,
+                  t_start, t_engine, t_output, t_smooth, time.perf_counter())
+
 
 def run_setup_preview(grouped_meshes, view_mode):
     """Shows a 3D plot of the setup based on the view_mode."""
@@ -292,10 +317,12 @@ def main(argv=None):
 
     # Load geometry ONCE, as it's shared by all runs.
     print("--- Loading shared geometry for all simulation runs... ---")
+    t_geo = time.perf_counter()
     grouped_geometry = geometry.load_scene(
         geometry_folders=config.GEOMETRY_FOLDERS,
         cache_dir=config.GEOMETRY_CACHE_DIR
     )
+    print(f"TIMING geometry_load_s={time.perf_counter() - t_geo:.2f}")
 
     if args.view_setup:
         run_setup_preview(grouped_geometry, view_mode=args.view_setup)

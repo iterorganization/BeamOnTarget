@@ -24,8 +24,14 @@ output files — all from a graphical interface or the command line.
   colour bar.
 - **High-Performance Engine** — Uses `trimesh` with the `pyembree`
   ray-tracing backend for extremely fast intersection calculations.
-- **Parallel Processing** — Leverages `joblib` to distribute work
-  across multiple CPU cores.
+- **GPU Ray Tracing** — Optional NVIDIA GPU engine for ray mode (NVIDIA
+  Warp): particles are generated, traced and summed on the GPU. A
+  1.28-billion-particle scenario runs in under a minute on an RTX A4000,
+  validated against CPU results (see [Faster simulations](#faster-simulations)).
+- **Parallel Processing** — Ray mode uses `NUM_CPU_CORES` worker processes;
+  EM mode runs as many batches at once as the cores and free memory allow,
+  and an optional compiled engine (Numba) traces EM particles about 3x
+  faster per core.
 - **Memory-Safe Design** — Handles billions of particles without
   storing them all in memory simultaneously.
 - **Folder-Centric Geometry** — Organise `.stl` files into folders;
@@ -266,6 +272,70 @@ Results are saved as `.vtp` files in the output directory (default
 
 ---
 
+## Faster simulations
+
+BeamOnTarget has three optional accelerations. Each is switched on per
+configuration, falls back to the standard engine (saying why in the log)
+when it cannot run, and gives results that agree with the standard engine
+within Monte Carlo noise.
+
+| Mode | Option (GUI / config key) | Needs | What it does |
+|---|---|---|---|
+| Ray | *Use GPU (ray tracing)* / `"GPU_RAY_TRACING": true` | NVIDIA GPU, `pip install warp-lang` | Generates, traces and sums every particle on the GPU; only one power value per triangle comes back. |
+| Ray | `NUM_CPU_CORES` | — | CPU engine on that many worker processes (each with its own Embree scene and particle generation). |
+| EM | *Fast EM engine* / `"EM_FAST_ENGINE": true` | `pip install numba` | Compiled per-particle push in cache-sized chunks: ~3x faster per core, ~1/4 of the memory, scales with cores. Not yet with reactions or 3D grid field files. |
+| EM | `NUM_CPU_CORES` | — | Runs as many batches at once as the cores and the free RAM allow; the log shows the memory estimate behind the choice. |
+
+Install both optional packages with `pip install -e .[gpu,fast]` (or
+`pip install warp-lang numba` in the BeamOnTarget environment).
+
+### Validation
+
+The GPU engine was checked against existing CPU results on 27 beam
+scenarios of a production neutral-beam case (3 divergences x 3 tilts x 3
+orientation bends; 1,280 beamlets, 1,000,000 particles per beamlet, i.e.
+1.28 billion particles per scenario) on an NVIDIA RTX A4000:
+
+- **27/27 scenarios pass.** On the component receiving 76–99 % of the beam,
+  GPU and CPU totals agree within 0.007 %; every component carrying at
+  least 0.1 % of the beam agrees within 0.25 %, and within the run-to-run
+  noise of that component.
+- **Same power maps.** Where per-triangle results were saved, the
+  cell-by-cell difference between GPU and CPU results equals the
+  difference between two GPU runs (e.g. 0.2 % on the main component,
+  9 % on the exit scraper): the GPU reproduces the distribution of
+  power, not only the totals.
+- **Speed.** A whole scenario run (loading the geometry, tracing,
+  writing all result files) took 0.6–1.1 min on the GPU, against about
+  8–9 min with the CPU engine on 4 cores.
+
+The fast EM engine was checked on the beamline example with a magnetic
+field (uniform and axial profiles): totals and cell-by-cell maps agree with
+the standard EM engine within run-to-run noise, at about 3x the speed per
+core and a quarter of the memory.
+
+### Check and measure on your own cases
+
+Both tools rerun your existing configurations in their own output folders;
+your configurations and results are never modified.
+
+- `tools/gpu_validation/validate_gpu.py` (Windows: double-click
+  `tools/gpu_validation/run_validation.bat`) reruns every scenario of the
+  given configurations with the new engine, twice, and compares them with
+  the results you already have. Its `report.md` gives, per component, the
+  gap to your results next to the gap between the two new runs, and a
+  PASS/CHECK verdict.
+- `tools/gpu_validation/benchmark.py` (Windows: `run_benchmark.bat`) runs one
+  scenario on the GPU, on the multi-core CPU engine and, optionally, on one
+  core, and reports the time of each phase, the speed-up, the GPU-vs-CPU
+  agreement and how the noise falls with more particles.
+
+Every run also prints one `TIMING` line per scenario (geometry loading,
+preparation, engine, output files, particles per second), so the time
+spent in each phase can be read from any log.
+
+---
+
 ## Command-Line Usage
 
 ```bash
@@ -432,6 +502,8 @@ automatically.  Key packages:
 | `scipy` | Smoothing algorithms |
 | `joblib` | Parallel processing |
 | `tqdm` | Progress bars |
+| `warp-lang` (optional, `[gpu]`) | GPU ray tracing in ray mode |
+| `numba` (optional, `[fast]`) | Fast compiled EM engine |
 
 ---
 
