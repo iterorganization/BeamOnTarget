@@ -5,9 +5,10 @@
 """
 Validate the new engines against results you already have.
 
-Ray-mode configurations are rerun on the GPU engine ("GPU_RAY_TRACING"),
-EM-mode configurations on the fast compiled CPU engine ("EM_FAST_ENGINE"),
-or with --em-gpu on the GPU EM engine ("EM_GPU_ENGINE").
+Ray-mode configurations are rerun on the GPU engine ("GPU_RAY_TRACING").
+EM-mode configurations are rerun on an optional EM engine when this version
+has one: the GPU EM engine ("EM_GPU_ENGINE") if present and a GPU is usable,
+otherwise the fast CPU EM engine ("EM_FAST_ENGINE"); --em-engine picks one.
 For every configuration given, the beam files in its PARTICLE_SOURCE_DIR are
 run again with the new engine (by default twice, A and B) with exactly the
 same settings otherwise, into a separate validation folder. Your existing
@@ -29,7 +30,8 @@ Options:
     --only NAME     only beam files whose name contains NAME (repeatable)
     --out DIR       where to write runs and the report (default GPU_VALIDATION_<date>)
     --dry-run       list what would run, run nothing
-    --em-gpu        EM-mode configurations: use the GPU EM engine (default: fast CPU engine)
+    --em-engine E   EM-mode configurations: gpu or fast (default: gpu if available, else fast)
+    --em-gpu        same as --em-engine gpu
     --ref-dir DIR   reference results folder (default: the configuration's DETAILED_OUTPUT_DIR)
 
 Report: <out>/report.md (readable) and <out>/report_objects.csv (every number).
@@ -83,7 +85,7 @@ def _resolved_config(config_path):
     }
 
 
-EM_GPU = False       # set by --em-gpu
+EM_ENGINE = None     # "gpu" or "fast": the optional EM engine under test (set in main)
 
 
 def _write_variant(raw, resolved, out_dir, beam_dir, new_engine, path, overrides=None):
@@ -92,8 +94,8 @@ def _write_variant(raw, resolved, out_dir, beam_dir, new_engine, path, overrides
     cfg["PARTICLE_SOURCE_DIR"] = beam_dir
     cfg["DETAILED_OUTPUT_DIR"] = out_dir
     cfg["GPU_RAY_TRACING"] = bool(new_engine)                 # used in ray mode
-    cfg["EM_FAST_ENGINE"] = bool(new_engine)                  # used in EM mode
-    cfg["EM_GPU_ENGINE"] = bool(new_engine) and EM_GPU        # EM mode, with --em-gpu
+    cfg["EM_FAST_ENGINE"] = bool(new_engine) and EM_ENGINE == "fast"   # used in EM mode
+    cfg["EM_GPU_ENGINE"] = bool(new_engine) and EM_ENGINE == "gpu"     # used in EM mode
     cfg["RUN_VISUALIZATION_AFTER_SIM"] = False              # no windows during validation
     # Not compared by this script, and the GPU engine does not record impacts
     # (it would run the CPU engine instead): switch both off, for every run.
@@ -275,10 +277,11 @@ def main(argv=None):
     ap.add_argument("--only-with-ref", action="store_true",
                     help="skip beam files that have no result folder in the reference folder")
     ap.add_argument("--em-gpu", action="store_true",
-                    help="EM-mode configurations: use the GPU EM engine instead of the fast CPU one")
+                    help="same as --em-engine gpu")
+    ap.add_argument("--em-engine", choices=["gpu", "fast"], default=None,
+                    help="EM-mode configurations: optional engine to validate")
     args = ap.parse_args(argv)
-    global EM_GPU
-    EM_GPU = bool(args.em_gpu)
+    global EM_ENGINE
 
     configs = list(args.configs)
     if args.configs_dir:
@@ -294,9 +297,20 @@ def main(argv=None):
         fast_ok, fast_desc = em_fast.status()
     except ImportError:
         fast_ok, fast_desc = False, "no fast EM engine in this version"
+    try:
+        from beamontarget.engine import em_gpu  # noqa: F401
+        gpu_em_ok, gpu_em_desc = gpu_ok, gpu_desc
+    except ImportError:
+        gpu_em_ok, gpu_em_desc = False, "no GPU EM engine in this version"
+    EM_ENGINE = args.em_engine or ("gpu" if args.em_gpu else None)
+    if EM_ENGINE is None:
+        EM_ENGINE = "gpu" if gpu_em_ok else ("fast" if fast_ok else None)
+    em_ok, em_desc = {"gpu": (gpu_em_ok, f"GPU EM engine ({gpu_em_desc})"),
+                      "fast": (fast_ok, f"fast EM engine ({fast_desc})"),
+                      None: (False, "no optional EM engine in this version")}[EM_ENGINE]
     print(f"GPU (ray mode): {gpu_desc}")
-    print(f"Fast EM engine: {fast_desc}")
-    desc = f"ray mode: {gpu_desc}; EM mode: " + (f"GPU EM engine ({gpu_desc})" if EM_GPU else fast_desc)
+    print(f"EM mode: {em_desc}")
+    desc = f"ray mode: {gpu_desc}; EM mode: {em_desc}"
 
     stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     out_root = os.path.abspath(args.out or f"GPU_VALIDATION_{stamp}")
@@ -316,11 +330,11 @@ def main(argv=None):
             print(f"\n[{case}] skipped: ray mode needs the GPU engine ({gpu_desc})")
             case_rows.append({"case": case, "beam": "", "status": "skipped (GPU not usable)"})
             continue
-        if mode != "ray" and not fast_ok:
-            print(f"\n[{case}] skipped: EM mode needs the fast engine ({fast_desc})")
-            case_rows.append({"case": case, "beam": "", "status": "skipped (numba missing)"})
+        if mode != "ray" and not em_ok:
+            print(f"\n[{case}] skipped: {em_desc} is not usable")
+            case_rows.append({"case": case, "beam": "", "status": "skipped (EM engine not usable)"})
             continue
-        new_label = "GPU" if mode == "ray" else ("GPU EM" if EM_GPU else "fast EM")
+        new_label = "GPU" if mode == "ray" else ("GPU EM" if EM_ENGINE == "gpu" else "fast EM")
         beams = sorted(glob.glob(os.path.join(res["PARTICLE_SOURCE_DIR"], "*.bl")))
         beams = [b for b in beams if not args.only or any(s in os.path.basename(b) for s in args.only)]
         ref_root = os.path.abspath(args.ref_dir) if args.ref_dir else res["DETAILED_OUTPUT_DIR"]
