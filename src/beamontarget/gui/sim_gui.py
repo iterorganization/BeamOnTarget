@@ -677,12 +677,18 @@ class SimGUI(tk.Tk):
             row=r, column=0, columnspan=4, sticky="w")
 
         r += 1
-        # Optional EM engine on the GPU (engine/em_gpu.py; needs 'pip install warp-lang').
-        # Off by default; the standard engine runs when this is off or the GPU cannot.
+        # Optional EM engines, off by default (the standard engine runs, and also runs
+        # with a WARNING whenever one of these cannot). Compiled CPU engine:
+        # engine/em_fast.py, needs 'pip install numba'.
+        self.var_em_fast = tk.BooleanVar(value=bool(self.cfg.get("EM_FAST_ENGINE", False)))
+        ttk.Checkbutton(em_card, text="Fast EM engine (compiled, needs numba)",
+                        variable=self.var_em_fast, style="Card.TCheckbutton").grid(
+            row=r, column=0, columnspan=2, sticky="w", pady=4)
+        # EM engine on the GPU (engine/em_gpu.py; needs 'pip install warp-lang')
         self.var_em_gpu = tk.BooleanVar(value=bool(self.cfg.get("EM_GPU_ENGINE", False)))
         ttk.Checkbutton(em_card, text="GPU EM engine (needs warp-lang)",
                         variable=self.var_em_gpu, style="Card.TCheckbutton").grid(
-            row=r, column=0, columnspan=2, sticky="w", pady=4)
+            row=r, column=2, columnspan=2, sticky="w", padx=(24, 0), pady=4)
 
         em_card.columnconfigure(1, weight=1)
         em_card.columnconfigure(3, weight=1)
@@ -1008,6 +1014,7 @@ class SimGUI(tk.Tk):
         d["EM_MIN_ENERGY_EV"] = float(v) if v else None
         d["EM_BVH_CHECKPOINT_DISTANCE_M"] = self.var_em_checkpoint.get()
         d["EM_MIN_STEPS_PER_GYRO_ORBIT"] = self.var_em_min_gyro_steps.get()
+        d["EM_FAST_ENGINE"] = bool(self.var_em_fast.get())
         d["EM_GPU_ENGINE"] = bool(self.var_em_gpu.get())
         d["EM_MAX_DEFLECTION_PER_STEP_DEG"] = self.var_em_max_defl.get()
         d["EM_MAX_REACTION_PROB_PER_STEP"] = self.var_em_max_rprob.get()
@@ -1115,6 +1122,7 @@ class SimGUI(tk.Tk):
         self.var_em_min_energy.set(str(v) if v is not None else "")
         self.var_em_checkpoint.set(c.get("EM_BVH_CHECKPOINT_DISTANCE_M", 1.0))
         self.var_em_min_gyro_steps.set(c.get("EM_MIN_STEPS_PER_GYRO_ORBIT", 0))
+        self.var_em_fast.set(bool(c.get("EM_FAST_ENGINE", False)))
         self.var_em_gpu.set(bool(c.get("EM_GPU_ENGINE", False)))
         self.var_em_max_defl.set(c.get("EM_MAX_DEFLECTION_PER_STEP_DEG", 0.0))
         self.var_em_max_rprob.set(c.get("EM_MAX_REACTION_PROB_PER_STEP", 0.0))

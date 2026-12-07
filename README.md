@@ -371,6 +371,18 @@ RMS deviation over the components (reference noise 0.08 %): `"kd"` at 0.1 m
 
 `tests/test_em_engines.py` compares the standard and GPU EM engines on generated meshes.
 
+### Fast CPU EM engine (optional)
+
+For machines without an NVIDIA GPU, `"EM_FAST_ENGINE": true` (GUI: *Fast EM
+engine*; needs `pip install -e .[fast]`, numba) runs a compiled per-particle
+push of the same tables, with Embree for the hits, in cache-sized chunks on
+`NUM_CPU_CORES` threads. Off by default; it runs the standard engine instead,
+with a `WARNING`, whenever it cannot (numba missing, impact records, 3D grid
+fields, a failed run). If both optional EM engines are on, the GPU one is
+used. On the beamline example with fields and reactions it ran about 2.8x
+faster than the standard engine on the same 2 threads, with results within
+noise (`tests/test_em_fast.py`).
+
 ---
 
 ## Command-Line Usage

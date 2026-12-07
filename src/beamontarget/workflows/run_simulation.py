@@ -173,11 +173,14 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
             em_step_length_m=config.EM_STEP_LENGTH_M,
         )
         em_engine = engine.run_simulation_em_track_then_bvh
+        # Optional engines; each runs the standard engine above itself (with a
+        # WARNING in the log) whenever it cannot run.
         if getattr(config, "EM_GPU_ENGINE", False):
-            # Optional GPU engine; it runs the standard engine above itself (with a
-            # WARNING in the log) whenever it cannot run.
             from beamontarget.engine import em_gpu
             em_engine = em_gpu.run_simulation_em_gpu
+        elif getattr(config, "EM_FAST_ENGINE", False):
+            from beamontarget.engine import em_fast
+            em_engine = em_fast.run_simulation_em_fast
         deposited_power, impact_data, per_species_power = em_engine(
             scene_mesh,
             face_offsets,

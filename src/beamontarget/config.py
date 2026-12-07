@@ -73,6 +73,7 @@ def _build_dict():
         "PARTICLE_BATCH_SIZE": PARTICLE_BATCH_SIZE,
         "TRACKING_MODE": TRACKING_MODE,
         "GPU_RAY_TRACING": GPU_RAY_TRACING,
+        "EM_FAST_ENGINE": EM_FAST_ENGINE,
         "EM_GPU_ENGINE": EM_GPU_ENGINE,
         "EM_STEP_LENGTH_M": EM_STEP_LENGTH_M,
         "EM_MAX_STEPS": EM_MAX_STEPS,
@@ -144,9 +145,11 @@ def _apply(d):
     # Optional: ray mode on an NVIDIA GPU via Warp (engine/engine_gpu.py). Off by
     # default; when the GPU engine cannot run, the CPU engine runs instead.
     g["GPU_RAY_TRACING"]            = bool(d.get("GPU_RAY_TRACING", False))
-    # Optional GPU engine for EM mode (engine/em_gpu.py, needs warp-lang). Off by
-    # default: the standard EM engine runs, and also runs, with a WARNING,
-    # whenever the GPU engine cannot.
+    # Optional EM engines, off by default (the standard EM engine runs; it is
+    # also what runs, with a WARNING, whenever an optional engine cannot):
+    # compiled CPU engine (engine/em_fast.py, needs numba) and GPU engine
+    # (engine/em_gpu.py, needs warp-lang). EM_GPU_ENGINE wins if both are on.
+    g["EM_FAST_ENGINE"]             = bool(d.get("EM_FAST_ENGINE", False))
     g["EM_GPU_ENGINE"]              = bool(d.get("EM_GPU_ENGINE", False))
     g["EM_STEP_LENGTH_M"]           = d.get("EM_STEP_LENGTH_M", 0.02)
     g["EM_MAX_STEPS"]               = d.get("EM_MAX_STEPS", 500)
