@@ -143,7 +143,7 @@ goto :fail
 echo ERROR: install.bat did not create venv. Read its messages above.
 goto :fail
 :still_wrong_code
-echo ERROR: the new environment still does not use this folder's code. Send Claude this window's text.
+echo ERROR: the new environment still does not use this folder's code.
 goto :fail
 :no_engine
 echo ERROR: this copy has no src\beamontarget\engine\engine_gpu.py (an older BeamOnTarget version).
