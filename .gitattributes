@@ -17,3 +17,4 @@
 *.step binary
 *.stp binary
 *.vtp binary
+*.bat text eol=crlf

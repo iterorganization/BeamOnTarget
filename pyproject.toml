@@ -50,6 +50,10 @@ dependencies = [
     "Pillow",
 ]
 
+[project.optional-dependencies]
+# Ray mode on an NVIDIA GPU ("GPU_RAY_TRACING": true): pip install -e .[gpu]
+gpu = ["warp-lang>=1.6"]
+
 # TODO: replace with the final published URL before the repository goes public.
 [project.urls]
 Homepage = "https://github.com/iterorganization/BeamOnTarget"

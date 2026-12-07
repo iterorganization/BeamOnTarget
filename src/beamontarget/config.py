@@ -72,6 +72,7 @@ def _build_dict():
         "BEAMLET_RADIUS_M": _BEAMLET_RADIUS_M,
         "PARTICLE_BATCH_SIZE": PARTICLE_BATCH_SIZE,
         "TRACKING_MODE": TRACKING_MODE,
+        "GPU_RAY_TRACING": GPU_RAY_TRACING,
         "EM_STEP_LENGTH_M": EM_STEP_LENGTH_M,
         "EM_MAX_STEPS": EM_MAX_STEPS,
         "EM_MAX_DISTANCE_M": EM_MAX_DISTANCE_M,
@@ -133,6 +134,9 @@ def _apply(d):
     g["PARTICLE_BATCH_SIZE"]        = batch
 
     g["TRACKING_MODE"]              = d.get("TRACKING_MODE", "ray")
+    # Optional: ray mode on an NVIDIA GPU via Warp (engine/engine_gpu.py). Off by
+    # default; when the GPU engine cannot run, the CPU engine runs instead.
+    g["GPU_RAY_TRACING"]            = bool(d.get("GPU_RAY_TRACING", False))
     g["EM_STEP_LENGTH_M"]           = d.get("EM_STEP_LENGTH_M", 0.02)
     g["EM_MAX_STEPS"]               = d.get("EM_MAX_STEPS", 500)
     g["EM_MAX_DISTANCE_M"]          = d.get("EM_MAX_DISTANCE_M", None)
