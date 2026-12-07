@@ -266,6 +266,58 @@ Results are saved as `.vtp` files in the output directory (default
 
 ---
 
+## GPU ray tracing (optional)
+
+Ray mode can run on an NVIDIA GPU. The CPU engine stays the default and is
+unchanged; the GPU engine is an option beside it.
+
+| Option (GUI / config key) | Needs | Default |
+|---|---|---|
+| *Use GPU (ray tracing)* / `"GPU_RAY_TRACING": true` | NVIDIA GPU, `pip install -e .[gpu]` (warp-lang) | off |
+
+One GPU thread per particle samples the particle from its beamlet's Twiss
+parameters (the same formulas as `GaussianTwissBeam`), finds its first hit on
+the mesh and adds its power to that triangle; only one total per triangle
+comes back. Results agree with the CPU engine within Monte Carlo noise; they
+are not bit-identical to it. Each particle draws its random numbers from its
+own counter-based stream (a hash of the run seed, the particle index and the
+draw number), so `np.random.seed(...)` before a run makes GPU runs repeatable.
+
+The CPU engine runs instead, with a `WARNING` line in the log saying why,
+when Warp or a CUDA GPU is missing, when a source is not a `GaussianTwissBeam`
+(`.bl` files give `GaussianTwissBeam`), when impact records are requested, or
+when anything fails on the GPU (compilation, GPU memory, a driver reset). The
+`TIMING` line of each run names the engine that actually ran.
+
+Trajectory export works: the trajectories come from a small separate sample,
+selected as the CPU engine selects them and traced on the GPU mesh (their
+power is not added).
+
+### Validation and speed
+
+Checked against existing CPU results on 27 beam scenarios of a production
+neutral-beam case (1,280 beamlets, 1.28 billion particles each) on an NVIDIA
+RTX A4000: on the component receiving 76–99 % of the beam, totals agree within
+0.007 %; every component carrying at least 0.1 % of the beam agrees within
+0.25 %, and the cell-by-cell differences equal those between two GPU runs.
+Tracing one scenario took 9.5 s on the GPU against 37 min on one CPU core
+(whole run, with geometry loading and output files: 43 s against 38 min).
+
+`tests/test_gpu_ray.py` compares both engines on generated meshes (a distant
+source, a source on a surface, two objects with an energy spread) and checks
+the random streams and the fallback; it runs the GPU kernels on Warp's CPU
+device, so it needs no GPU:
+`BEAMONTARGET_WARP_DEVICE=cpu python -m pytest tests`.
+
+To compare on your own cases, `tools/gpu_validation/validate_gpu.py`
+(Windows: `run_validation.bat`) reruns configurations on the GPU twice, into a
+separate folder, and compares them with your existing results (the A-vs-B gap
+is the noise baseline); `tools/gpu_validation/benchmark.py`
+(`run_benchmark.bat`) times the GPU and CPU engines on one case. Every run
+prints `TIMING` lines with the time of each phase.
+
+---
+
 ## Command-Line Usage
 
 ```bash

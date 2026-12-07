@@ -107,6 +107,13 @@ jobs:
               sys.exit(f"\n{len(failed)} GUI module(s) failed to import: {', '.join(failed)}")
           PY
 
+      - name: Unit tests
+        # The GPU engine's kernels run on Warp's CPU device here, so the CPU-vs-GPU
+        # comparisons need no GPU.
+        run: |
+          pip install pytest warp-lang
+          BEAMONTARGET_WARP_DEVICE=cpu python -m pytest -q tests
+
       - name: Check console entry points are resolvable
         run: |
           python - <<'PY'
