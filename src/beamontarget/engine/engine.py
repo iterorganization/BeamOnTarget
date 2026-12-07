@@ -19,6 +19,7 @@ from beamontarget.interactions.field_provider import create_field_provider
 from beamontarget.interactions.reactions import create_reaction_model
 from beamontarget.interactions.em_tracker_v2 import trace_particle_batch_em_only, SEGMENT_DTYPE
 from beamontarget.engine.trajectory_intersector import intersect_trajectory_segments_bvh
+from beamontarget.engine.memory_budget import choose_em_workers, memory_is_tight
 from beamontarget.engine.ray_threaded import intersects_location_first
 from beamontarget.io.trajectory_export import TrajectoryRecorder, OriginQuotaTracker
 
@@ -409,6 +410,12 @@ def run_simulation_em_track_then_bvh(
     trajectory_export_enabled=False,
     trajectory_export_max_particles=200,
     trajectory_export_dir=None,
+    em_max_deflection_per_step_deg=None,
+    em_max_reaction_prob_per_step=None,
+    em_pusher="kd",
+    em_fine_region_min_m=None,
+    em_fine_region_max_m=None,
+    em_fine_step_length_m=None,
 ):
     """
     Two-phase EM particle tracking:
@@ -435,12 +442,27 @@ def run_simulation_em_track_then_bvh(
     available_cores = os.cpu_count() or 1
     n_jobs = available_cores if (num_cpu_cores == -1) else max(1, int(num_cpu_cores))
     print("\nInitializing Two-Phase EM BVH simulation engine...")
-    print(f"  - Using {n_jobs} threads (available cores: {available_cores}).")
+    print(f"  - Requested {n_jobs} threads (available cores: {available_cores}).")
     print(f"  - Target particle batch size: {int(particle_batch_size)}")
     print(f"  - Step length: {em_step_length_m:.3e} m, max steps: {int(em_max_steps)}")
     if em_min_steps_per_gyro_orbit is not None and em_min_steps_per_gyro_orbit > 0:
         print(f"  - Adaptive step: shorter than {em_step_length_m:.3e} m wherever the local B "
               f"would resolve a gyro-orbit in fewer than {int(em_min_steps_per_gyro_orbit)} steps")
+    if em_max_deflection_per_step_deg:
+        print(f"  - Adaptive step: a step turns a charged particle by at most "
+              f"{float(em_max_deflection_per_step_deg):g} deg (magnetic + electric field)")
+    if em_max_reaction_prob_per_step:
+        print(f"  - Adaptive step: reaction probability at most {float(em_max_reaction_prob_per_step):g} per step")
+    em_pusher = (em_pusher or "kd").lower()
+    if em_pusher not in ("kd", "dkd"):
+        raise ValueError(f"EM_PUSHER must be 'kd' or 'dkd', got {em_pusher!r}")
+    print(f"  - Pusher: {'drift-kick-drift (field at mid-step)' if em_pusher == 'dkd' else 'kick-drift (field at step start)'}")
+    fine_region = None
+    if em_fine_step_length_m and em_fine_region_min_m is not None and em_fine_region_max_m is not None:
+        f_lo = np.minimum(np.asarray(em_fine_region_min_m, float), np.asarray(em_fine_region_max_m, float))
+        f_hi = np.maximum(np.asarray(em_fine_region_min_m, float), np.asarray(em_fine_region_max_m, float))
+        fine_region = (f_lo, f_hi, float(em_fine_step_length_m))
+        print(f"  - Fine-step region {f_lo.tolist()} .. {f_hi.tolist()} m: step {float(em_fine_step_length_m):g} m")
     if bounding_box_min_corner_m is not None and bounding_box_max_corner_m is not None:
         print(f"  - Bounding box min corner: {bounding_box_min_corner_m}")
         print(f"  - Bounding box max corner: {bounding_box_max_corner_m}")
@@ -555,6 +577,10 @@ def run_simulation_em_track_then_bvh(
             perf_stats=perf_stats if perf_enabled else None,
             min_steps_per_gyro_orbit=em_min_steps_per_gyro_orbit,
             run_stats=run_stats,
+            max_deflection_per_step_deg=em_max_deflection_per_step_deg,
+            max_reaction_prob_per_step=em_max_reaction_prob_per_step,
+            pusher=em_pusher,
+            fine_region=fine_region,
         )
 
         # Final BVH pass on the surviving segments (last checkpoint interval or all if no checkpoints)
@@ -617,20 +643,39 @@ def run_simulation_em_track_then_bvh(
 
     total_out_of_steps = 0
 
-    # Cap concurrency: EM workers are memory-heavy (trajectory storage)
-    effective_workers = min(n_jobs, max(total_batches, 1), 4)
-    # Feed batches lazily: only keep 'effective_workers' batches in flight at once
+    # EM workers are memory-heavy (trajectory segments between BVH checkpoints),
+    # so run as many batches at once as NUM_CPU_CORES asks for *and* free RAM allows.
+    effective_workers, per_batch_bytes, mem_msg = choose_em_workers(
+        n_jobs, total_batches, particle_batch_size, em_step_length_m, em_max_steps,
+        bvh_checkpoint_steps)
+    print(mem_msg)
+    max_in_flight = effective_workers * 2  # running + one queued per worker
+    memory_waits = 0
+    # Feed batches lazily: only keep a bounded number of batches in flight at once
     with ThreadPoolExecutor(max_workers=effective_workers) as executor:
         futures = {}
         batch_iter = _iter_particle_batches(particle_sources_list, particle_batch_size)
         batches_submitted = 0
+        batches_exhausted = False
+
+        def _top_up():
+            """Submit batches until the pipeline is full, unless RAM is running short."""
+            nonlocal batches_submitted, batches_exhausted, memory_waits
+            while not batches_exhausted and len(futures) < max_in_flight:
+                # Always keep at least one batch going, so the run cannot stall.
+                if futures and memory_is_tight(per_batch_bytes):
+                    memory_waits += 1
+                    return
+                try:
+                    next_batch = next(batch_iter)
+                except StopIteration:
+                    batches_exhausted = True
+                    return
+                futures[executor.submit(_process_particle_batch_em, next_batch, batches_submitted)] = None
+                batches_submitted += 1
 
         # Prime the pool with initial batches
-        for batch in batch_iter:
-            futures[executor.submit(_process_particle_batch_em, batch, batches_submitted)] = None
-            batches_submitted += 1
-            if batches_submitted >= effective_workers * 2:
-                break
+        _top_up()
 
         with tqdm(total=total_batches, desc="Processing Particle Batches") as pbar:
             while futures:
@@ -661,13 +706,11 @@ def run_simulation_em_track_then_bvh(
                             perf_totals[key] += chunk_perf.get(key, 0.0)
                     pbar.update(1)
 
-                    # Submit next batch from the generator to keep pipeline full
-                    try:
-                        next_batch = next(batch_iter)
-                        futures[executor.submit(_process_particle_batch_em, next_batch, batches_submitted)] = None
-                        batches_submitted += 1
-                    except StopIteration:
-                        pass
+                    # Submit next batch(es) from the generator to keep pipeline full
+                    _top_up()
+
+    if memory_waits:
+        print(f"  - Memory: held back new batches {memory_waits} time(s) because free RAM ran low.")
 
     _save_trajectory_export(trajectory_recorder, trajectory_export_dir)
 

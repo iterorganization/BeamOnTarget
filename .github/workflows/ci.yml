@@ -108,7 +108,7 @@ jobs:
           PY
 
       - name: Unit tests
-        # The GPU engine's kernels run on Warp's CPU device here, so the CPU-vs-GPU
+        # The GPU engines' kernels run on Warp's CPU device here, so the CPU-vs-GPU
         # comparisons need no GPU.
         run: |
           pip install pytest warp-lang

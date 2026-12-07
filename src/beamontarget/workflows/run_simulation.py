@@ -172,7 +172,13 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
             output_dir_for_run=output_dir_for_run,
             em_step_length_m=config.EM_STEP_LENGTH_M,
         )
-        deposited_power, impact_data, per_species_power = engine.run_simulation_em_track_then_bvh(
+        em_engine = engine.run_simulation_em_track_then_bvh
+        if getattr(config, "EM_GPU_ENGINE", False):
+            # Optional GPU engine; it runs the standard engine above itself (with a
+            # WARNING in the log) whenever it cannot run.
+            from beamontarget.engine import em_gpu
+            em_engine = em_gpu.run_simulation_em_gpu
+        deposited_power, impact_data, per_species_power = em_engine(
             scene_mesh,
             face_offsets,
             face_counts,
@@ -192,6 +198,12 @@ def run_full_simulation(grouped_meshes, particle_source_file, output_subfolder):
             max_impact_records=max_impact_records_per_mesh,
             em_bvh_checkpoint_distance_m=config.EM_BVH_CHECKPOINT_DISTANCE_M,
             em_min_steps_per_gyro_orbit=config.EM_MIN_STEPS_PER_GYRO_ORBIT,
+            em_max_deflection_per_step_deg=getattr(config, "EM_MAX_DEFLECTION_PER_STEP_DEG", 0) or None,
+            em_max_reaction_prob_per_step=getattr(config, "EM_MAX_REACTION_PROB_PER_STEP", 0) or None,
+            em_pusher=getattr(config, "EM_PUSHER", "kd"),
+            em_fine_region_min_m=getattr(config, "EM_FINE_REGION_MIN_CORNER_M", None),
+            em_fine_region_max_m=getattr(config, "EM_FINE_REGION_MAX_CORNER_M", None),
+            em_fine_step_length_m=getattr(config, "EM_FINE_STEP_LENGTH_M", 0) or None,
             **trajectory_kwargs,
         )
     else:
