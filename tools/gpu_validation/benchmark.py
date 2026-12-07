@@ -9,7 +9,6 @@ Runs one beam file of a ray-mode configuration with:
   * the GPU engine                      ("GPU_RAY_TRACING": true)
   * the CPU engine on NUM_CPU_CORES     (multi-core)
   * optionally the CPU engine on 1 core (--single-core: how the official
-    engine behaves, since it ignores NUM_CPU_CORES in ray mode)
 at the configuration's particle count, plus any extra GPU particle counts
 given with --gpu-particles. Every run writes into its own folder; your
 configuration and results are never modified.
