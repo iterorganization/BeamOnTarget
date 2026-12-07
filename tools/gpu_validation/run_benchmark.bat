@@ -17,7 +17,7 @@ set "ORIGINAL="
 REM A ray-mode configuration, relative to the copy.
 set "CONFIG=config_beamline_example.json"
 REM The beam file to use: part of its name.
-set "BEAM=beamlets_div7_tilt0_oribend0"
+set "BEAM=example_bl_config"
 REM Extra particles-per-beamlet values for the GPU (noise vs particle count).
 set "GPU_PARTICLES=4000000,10000000"
 REM 1 = also run the CPU engine on 1 core, like the official engine. Slow:
