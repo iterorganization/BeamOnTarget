@@ -30,6 +30,7 @@ Options:
     --out DIR       where to write runs and the report (default GPU_VALIDATION_<date>)
     --dry-run       list what would run, run nothing
     --em-gpu        EM-mode configurations: use the GPU EM engine (default: fast CPU engine)
+    --ref-dir DIR   reference results folder (default: the configuration's DETAILED_OUTPUT_DIR)
 
 Report: <out>/report.md (readable) and <out>/report_objects.csv (every number).
 """
@@ -280,6 +281,10 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--reuse", action="store_true",
                     help="keep runs already in --out (only rerun missing ones) and rewrite the report")
+    ap.add_argument("--ref-dir", help="folder holding the reference results (one sub-folder per beam file); "
+                                      "default: the configuration's DETAILED_OUTPUT_DIR")
+    ap.add_argument("--only-with-ref", action="store_true",
+                    help="skip beam files that have no result folder in the reference folder")
     ap.add_argument("--em-gpu", action="store_true",
                     help="EM-mode configurations: use the GPU EM engine instead of the fast CPU one")
     args = ap.parse_args(argv)
@@ -322,10 +327,17 @@ def main(argv=None):
             print(f"\n[{case}] skipped: EM mode needs the fast engine ({fast_desc})")
             case_rows.append({"case": case, "beam": "", "status": "skipped (numba missing)"})
             continue
-        new_label = "GPU" if mode == "ray" else "fast EM"
+        new_label = "GPU" if mode == "ray" else ("GPU EM" if EM_GPU else "fast EM")
         beams = sorted(glob.glob(os.path.join(res["PARTICLE_SOURCE_DIR"], "*.bl")))
         beams = [b for b in beams if not args.only or any(s in os.path.basename(b) for s in args.only)]
-        ref_root = res["DETAILED_OUTPUT_DIR"]
+        ref_root = os.path.abspath(args.ref_dir) if args.ref_dir else res["DETAILED_OUTPUT_DIR"]
+        if args.only_with_ref:
+            skipped = [b for b in beams if not os.path.isdir(os.path.join(ref_root, os.path.splitext(os.path.basename(b))[0]))]
+            beams = [b for b in beams if b not in skipped]
+            for b in skipped:
+                print(f"   {os.path.splitext(os.path.basename(b))[0]}: no reference result, skipped")
+            if not beams:
+                print(f"   No beam file of this configuration has a result folder in {ref_root}: MISSING")
         print(f"\n[{case}] {len(beams)} beam file(s); reference results: {ref_root}")
         if args.dry_run:
             for b in beams:
