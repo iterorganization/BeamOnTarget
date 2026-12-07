@@ -9,9 +9,11 @@ REM  Run it from the copy that run_validation.bat set up.
 REM =====================================================================
 
 REM ---- Settings: edit these lines if needed ----------------------------
-set "ORIGINAL=D:\scharfm1\Documents\Giulio\4 - Exit Scraper\BeamOnTarget-main\BeamOnTarget-main"
+REM Optional: an install this script must never run in (e.g. one used for
+REM production runs). Empty = no such check.
+set "ORIGINAL="
 REM An EM-mode configuration, relative to the copy.
-set "CONFIG=CONFIGURATION\ES_CONFIG_MF_WITH_REACTION.json"
+set "CONFIG=config_beamline_example.json"
 REM The beam file to use: part of its name (empty = the first one).
 set "BEAM="
 REM gpu or fast (fast = compiled CPU engine)

@@ -20,8 +20,8 @@ GPU vs CPU next to the noise between two GPU runs; and how the noise falls
 when the GPU traces more particles.
 
 Usage (from the BeamOnTarget folder, in its environment):
-    python tools/gpu_validation/benchmark.py CONFIGURATION/ES_TEST_RUN.json
-    python tools/gpu_validation/benchmark.py CONFIGURATION/ES_TEST_RUN.json --beam div5_tilt0_oribend0 \\
+    python tools/gpu_validation/benchmark.py config_beamline_example.json
+    python tools/gpu_validation/benchmark.py config_beamline_example.json --beam example_bl_config \\
         --single-core --gpu-particles 4000000,10000000
 
 Options:

@@ -17,11 +17,12 @@ REM    7. runs the validation at low priority and opens report.md
 REM =====================================================================
 
 REM ---- Settings: edit these lines if needed ----------------------------
-REM The original install. This script refuses to run there.
-set "ORIGINAL=D:\scharfm1\Documents\Giulio\4 - Exit Scraper\BeamOnTarget-main\BeamOnTarget-main"
+REM Optional: an install this script must never run in (e.g. one used for
+REM production runs). Empty = no such check.
+set "ORIGINAL="
 REM Configs to validate, relative to the copy, separated by spaces.
-REM To also test the fast EM engine add:  CONFIGURATION\ES_CONFIG_MF.json
-set "CONFIGS=CONFIGURATION\ES_TEST_RUN.json"
+REM Add EM-mode configurations to also test the fast EM engine.
+set "CONFIGS=config_beamline_example.json"
 REM Only beam files whose name contains this text (empty = all of them).
 set "ONLY="
 REM 1 = also time the standard engine once per case (as long as a normal run).

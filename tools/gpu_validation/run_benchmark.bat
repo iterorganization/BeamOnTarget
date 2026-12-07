@@ -11,9 +11,11 @@ REM  (no background simulation): the CPU runs share the processor.
 REM =====================================================================
 
 REM ---- Settings: edit these lines if needed ----------------------------
-set "ORIGINAL=D:\scharfm1\Documents\Giulio\4 - Exit Scraper\BeamOnTarget-main\BeamOnTarget-main"
+REM Optional: an install this script must never run in (e.g. one used for
+REM production runs). Empty = no such check.
+set "ORIGINAL="
 REM A ray-mode configuration, relative to the copy.
-set "CONFIG=CONFIGURATION\ES_TEST_RUN.json"
+set "CONFIG=config_beamline_example.json"
 REM The beam file to use: part of its name.
 set "BEAM=beamlets_div7_tilt0_oribend0"
 REM Extra particles-per-beamlet values for the GPU (noise vs particle count).
