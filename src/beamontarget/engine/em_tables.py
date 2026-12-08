@@ -5,7 +5,7 @@
 """
 Flat tables of the EM physics, shared by the compiled engines.
 
-The optional compiled EM engines (em_gpu.py, Warp)
+The optional compiled EM engines (em_gpu.py, Warp; em_fast.py, Numba)
 cannot call the Python field and reaction models inside their compiled
 loops. These helpers build the models exactly as the standard engine does
 (create_field_provider, create_reaction_model) and turn them into plain
