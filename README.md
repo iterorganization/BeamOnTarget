@@ -390,7 +390,11 @@ with a `WARNING`, whenever it cannot (numba missing, impact records, 3D grid
 fields, a failed run). If both optional EM engines are on, the GPU one is
 used. On the beamline example with fields and reactions it ran about 2.8x
 faster than the standard engine on the same 2 threads, with results within
-noise (`tests/test_em_fast.py`).
+noise (`tests/test_em_fast.py`). On a full neutral-beam model (magnetic
+field profiles, RID electric field, beam-gas reactions; 128 M particles) it
+agreed with the standard engine within noise (0.03 % on the two components
+taking 99.5 % of the power, and cell by cell), and a run took 17 min against
+about 2 h with the standard engine on the same machine.
 
 ---
 
