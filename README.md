@@ -361,13 +361,22 @@ outside a strong-field region; the fine-step region does. Hits are found on
 each step's straight chord, so with long, strongly bent steps a grazing hit on
 an edge can move by the chord's sag.
 
-On the beamline example with a 20 kV RID field and test magnetic profiles,
-against a converged reference (`"dkd"`, 0.0125–0.025 m), as power-weighted
-RMS deviation over the components (reference noise 0.08 %): `"kd"` at 0.1 m
-1.9 % (3–5 % on some RID panels); `"dkd"` at 0.1 m 0.1–0.3 %; `"dkd"` at
-0.5 m with a 0.05 m step around the RID 0.2–0.3 %, about twice as fast as
-0.1 m. These numbers depend on the fields: `tools/gpu_validation/em_step_study.py`
-(Windows: `run_em_step_study.bat`) measures them on your own case.
+How much this matters depends on the fields. `tools/gpu_validation/em_step_study.py`
+(Windows: `run_em_step_study.bat`) measures it on your own case. It compares
+your settings with a converged reference (`"dkd"`, 0.025 m, run twice for
+the noise). Two examples, as power-weighted RMS deviation over the
+components:
+
+- On a full neutral-beam model (real magnetic field profiles, RID electric
+  field, beam-gas reactions; 128 M particles, reference noise 0.02 %), the
+  default `"kd"` at 0.1 m is already converged: 0.03 % (worst main
+  component 0.04 %). `"dkd"` at 0.1 m gives 0.06 %, and `"dkd"` at 0.5 m
+  with a 0.05 m step around the RID gives 0.04 %, about 10 % faster.
+- On the beamline example with a deliberately strong synthetic RID field
+  (20 kV) and test magnetic profiles (reference noise 0.08 %), `"kd"` at
+  0.1 m is off by 1.9 % (3–5 % on some RID panels). `"dkd"` at 0.1 m gives
+  0.1–0.3 %, and `"dkd"` at 0.5 m with a 0.05 m step around the RID gives
+  0.2–0.3 %, about twice as fast as 0.1 m.
 
 `tests/test_em_engines.py` compares the standard and GPU EM engines on generated meshes.
 
