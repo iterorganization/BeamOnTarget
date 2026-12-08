@@ -55,3 +55,28 @@ def test_unsupported_case_falls_back_to_standard_engine_with_warning(capsys):
     assert "WARNING" in capsys.readouterr().out
     for x, y in zip(a, b):
         np.testing.assert_array_equal(x, y)
+
+
+def test_fast_engine_thread_safe_and_reproducible(monkeypatch):
+    """Same seed gives the same result on 1 thread and on 4 threads across concurrent chunks."""
+    from test_em_engines import REACTIONS
+    monkeypatch.setattr(em_fast, "CHUNK", 1024)
+    scene, off, cnt = _scene()
+    small = _sources(n=8_000)
+    common = dict(em_step_length_m=0.02, em_max_steps=2000, external_field_cfg=FIELD,
+                  reaction_model_cfg=REACTIONS, bounding_box_min_corner_m=[-0.5, -1.0, -1.0],
+                  bounding_box_max_corner_m=[5.0, 1.0, 1.0])
+
+    def run_threads(n_threads):
+        np.random.seed(17)
+        power, _, species = em_fast.run_simulation_em_fast(
+            scene, off, cnt, small, lambda e: np.ones_like(e), 20_000, n_threads, **common)
+        obj = np.array([p.sum(dtype=np.float64) for p in power])
+        spc = np.array([float(sum(a.sum(dtype=np.float64) for a in species.get(q, [])))
+                        for q in (-1, 0, 1)])
+        return obj, spc
+
+    one_obj, one_spc = run_threads(1)
+    four_obj, four_spc = run_threads(4)
+    np.testing.assert_allclose(one_obj, four_obj, rtol=1e-12)
+    np.testing.assert_allclose(one_spc, four_spc, rtol=1e-12)

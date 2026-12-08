@@ -55,13 +55,17 @@ from tqdm import tqdm
 
 from beamontarget.engine import engine as std_engine
 from beamontarget.engine import engine_used
-from beamontarget.engine.em_tables import pusher_options  # noqa: F401  (also used by em_gpu)
-from beamontarget.engine.em_tables import field_tables, reaction_tables
+from beamontarget.engine.em_tables import field_tables, pusher_options, reaction_tables
 from beamontarget.interactions.em_tracker_v2 import SEGMENT_DTYPE
 
 ELEMENTARY_CHARGE_C = 1.602176634e-19
 CHUNK = 16384                 # particles per task
 DEFAULT_CHECKPOINT_STEPS = 10 # used when BVH checkpoints are disabled
+
+# SplitMix64 constants for the thread-local PRNG inside the nogil Numba loop.
+_SM_INC = np.uint64(0x9E3779B97F4A7C15)
+_SM_M1 = np.uint64(0xBF58476D1CE4E5B9)
+_SM_M2 = np.uint64(0x94D049BB133111EB)
 
 _push = None
 
@@ -83,7 +87,8 @@ def _compile():
              dens_mode, dens_bg, dens_s, dens_v, dens_dir,
              use_bb, bbmin, bbmax, max_dist, min_e, seed,
              seg_s, seg_e, seg_v, seg_q, seg_ok, dkd, fine):
-        np.random.seed(seed)
+        # Thread-local PRNG state: Numba's global np.random is not thread-safe under nogil=True.
+        rng_state = np.uint64(seed)
         n = pos.shape[0]
         f = np.zeros(6)           # Bx, By, Bz, Ex, Ey, Ez
         sig = np.zeros(4)         # cross-sections of the four channels
@@ -104,7 +109,12 @@ def _compile():
                 if not (speed > 1e-12):
                     active[i] = False          # zero speed: no segment, stops
                     break
-                jitter = np.random.uniform(0.9, 1.1)
+                rng_state = rng_state + _SM_INC
+                _z = rng_state
+                _z = (_z ^ (_z >> np.uint64(30))) * _SM_M1
+                _z = (_z ^ (_z >> np.uint64(27))) * _SM_M2
+                _z = _z ^ (_z >> np.uint64(31))
+                jitter = 0.9 + 0.2 * (float(_z >> np.uint64(11)) * 1.1102230246251565e-16)
                 dt = (step_len * jitter) / speed
                 # --- fine-step region: shorten any step whose straight path would touch the box
                 if fine[0] > 0.0 and fine[7] < step_len:
@@ -307,7 +317,12 @@ def _compile():
                     else:
                         rate = max(sig[3], 0.0) * spd * nd
                     if rate > 0.0:
-                        u = np.random.random()
+                        rng_state = rng_state + _SM_INC
+                        _z = rng_state
+                        _z = (_z ^ (_z >> np.uint64(30))) * _SM_M1
+                        _z = (_z ^ (_z >> np.uint64(27))) * _SM_M2
+                        _z = _z ^ (_z >> np.uint64(31))
+                        u = float(_z >> np.uint64(11)) * 1.1102230246251565e-16
                         if u > 1.0 - 2.220446049250313e-16:
                             u = 1.0 - 2.220446049250313e-16
                         t_ev = -math.log1p(-u) / max(rate, 1e-300)
@@ -323,7 +338,12 @@ def _compile():
                             else:
                                 nx = px + vx * t_ev; ny = py + vy * t_ev; nz = pz + vz * t_ev
                             if q == -1:
-                                u2 = np.random.random()
+                                rng_state = rng_state + _SM_INC
+                                _z = rng_state
+                                _z = (_z ^ (_z >> np.uint64(30))) * _SM_M1
+                                _z = (_z ^ (_z >> np.uint64(27))) * _SM_M2
+                                _z = _z ^ (_z >> np.uint64(31))
+                                u2 = float(_z >> np.uint64(11)) * 1.1102230246251565e-16
                                 if u2 < (s0 / rate if rate > 0.0 else 0.5):
                                     q = 0
                                 else:
@@ -477,9 +497,10 @@ def run_simulation_em_fast(scene_mesh, face_offsets, face_counts, particle_sourc
         # Commit Embree's scene once, before any thread queries it.
         wrap.scene.run(np.zeros((1, 3), np.float32), np.array([[1, 0, 0]], np.float32))
         # Compile (or load from cache) once in this thread.
+        step_len = float(em_step_length_m)
         push(np.zeros((1, 3)), np.array([[1.0, 0, 0]]), np.zeros(1, np.int64), np.ones(1),
-             np.ones(1, np.bool_), np.zeros(1), 1, em_step_length_m, max_gyro, max_defl, p_max,
-             *table_args, 1,
+             np.ones(1, np.bool_), np.zeros(1), 1, step_len, max_gyro, max_defl, p_max,
+             *table_args, np.uint64(1),
              np.zeros((1, 1, 3)), np.zeros((1, 1, 3)), np.zeros((1, 1, 3)), np.zeros((1, 1), np.int64),
              np.zeros((1, 1), np.bool_), dkd, fine)
         if not _quiet:
@@ -524,8 +545,14 @@ def run_simulation_em_fast(scene_mesh, face_offsets, face_counts, particle_sourc
             step = 0
             while step < em_max_steps and active.any():
                 k = min(ck, int(em_max_steps) - step)
-                push(pos, vel, charge, mass, active, travel, k, em_step_length_m, max_gyro, max_defl, p_max,
-                     *table_args, (base_seed + 7919 * chunk_idx + step) % (2**31 - 1),
+                chunk_seed = np.uint64(
+                    (base_seed * 0x9E3779B97F4A7C15
+                     + chunk_idx * 0xBF58476D1CE4E5B9
+                     + step * 0x94D049BB133111EB)
+                    & 0xFFFFFFFFFFFFFFFF
+                )
+                push(pos, vel, charge, mass, active, travel, k, step_len, max_gyro, max_defl, p_max,
+                     *table_args, chunk_seed,
                      seg_s, seg_e, seg_v, seg_q, seg_ok, dkd, fine)
                 idx = np.flatnonzero(seg_ok[:, :k].reshape(-1))      # particle-major: p * k + step
                 pending_hits = None
