@@ -73,6 +73,7 @@ def _build_dict():
         "PARTICLE_BATCH_SIZE": PARTICLE_BATCH_SIZE,
         "TRACKING_MODE": TRACKING_MODE,
         "GPU_RAY_TRACING": GPU_RAY_TRACING,
+        "EM_GPU_ENGINE": EM_GPU_ENGINE,
         "EM_STEP_LENGTH_M": EM_STEP_LENGTH_M,
         "EM_MAX_STEPS": EM_MAX_STEPS,
         "EM_MAX_DISTANCE_M": EM_MAX_DISTANCE_M,
@@ -81,6 +82,12 @@ def _build_dict():
         "EM_BOUNDING_BOX_MAX_CORNER_M": EM_BOUNDING_BOX_MAX_CORNER_M,
         "EM_BVH_CHECKPOINT_DISTANCE_M": EM_BVH_CHECKPOINT_DISTANCE_M,
         "EM_MIN_STEPS_PER_GYRO_ORBIT": EM_MIN_STEPS_PER_GYRO_ORBIT,
+        "EM_MAX_DEFLECTION_PER_STEP_DEG": EM_MAX_DEFLECTION_PER_STEP_DEG,
+        "EM_MAX_REACTION_PROB_PER_STEP": EM_MAX_REACTION_PROB_PER_STEP,
+        "EM_PUSHER": EM_PUSHER,
+        "EM_FINE_REGION_MIN_CORNER_M": EM_FINE_REGION_MIN_CORNER_M,
+        "EM_FINE_REGION_MAX_CORNER_M": EM_FINE_REGION_MAX_CORNER_M,
+        "EM_FINE_STEP_LENGTH_M": EM_FINE_STEP_LENGTH_M,
         "V_RID_V": V_RID_V,
         "DENSITY_DIRECTION": DENSITY_DIRECTION,
         "EXTERNAL_FIELD": EXTERNAL_FIELD,
@@ -137,6 +144,10 @@ def _apply(d):
     # Optional: ray mode on an NVIDIA GPU via Warp (engine/engine_gpu.py). Off by
     # default; when the GPU engine cannot run, the CPU engine runs instead.
     g["GPU_RAY_TRACING"]            = bool(d.get("GPU_RAY_TRACING", False))
+    # Optional GPU engine for EM mode (engine/em_gpu.py, needs warp-lang). Off by
+    # default: the standard EM engine runs, and also runs, with a WARNING,
+    # whenever the GPU engine cannot.
+    g["EM_GPU_ENGINE"]              = bool(d.get("EM_GPU_ENGINE", False))
     g["EM_STEP_LENGTH_M"]           = d.get("EM_STEP_LENGTH_M", 0.02)
     g["EM_MAX_STEPS"]               = d.get("EM_MAX_STEPS", 500)
     g["EM_MAX_DISTANCE_M"]          = d.get("EM_MAX_DISTANCE_M", None)
@@ -147,6 +158,22 @@ def _apply(d):
     # Adaptive step: shorten EM_STEP_LENGTH_M where the local B would resolve a
     # gyro-orbit in fewer than this many steps (0 = off, fixed step length).
     g["EM_MIN_STEPS_PER_GYRO_ORBIT"] = d.get("EM_MIN_STEPS_PER_GYRO_ORBIT", 0)
+    # Adaptive step (0 = off): max turn of the velocity per step [deg] from B and E
+    # together, and max reaction probability per step. Both use the fields at the
+    # step start, so a long step that starts just outside a strong-field region is
+    # not shortened: cover such regions' edges with the fine-step region below.
+    g["EM_MAX_DEFLECTION_PER_STEP_DEG"] = float(d.get("EM_MAX_DEFLECTION_PER_STEP_DEG", 0) or 0)
+    g["EM_MAX_REACTION_PROB_PER_STEP"] = float(d.get("EM_MAX_REACTION_PROB_PER_STEP", 0) or 0)
+    # Pusher: "kd" = kick-drift, field at the step start (default, the original
+    # scheme); "dkd" = drift-kick-drift, field at mid-step: second order in smooth
+    # fields, first order where the field jumps (e.g. the RID edges) and on steps
+    # cut by a reaction.
+    g["EM_PUSHER"] = str(d.get("EM_PUSHER", "kd") or "kd").lower()
+    # Fine-step region (box): steps whose straight path touches it use
+    # EM_FINE_STEP_LENGTH_M (0 = off).
+    g["EM_FINE_REGION_MIN_CORNER_M"] = d.get("EM_FINE_REGION_MIN_CORNER_M", None)
+    g["EM_FINE_REGION_MAX_CORNER_M"] = d.get("EM_FINE_REGION_MAX_CORNER_M", None)
+    g["EM_FINE_STEP_LENGTH_M"] = float(d.get("EM_FINE_STEP_LENGTH_M", 0) or 0)
     g["V_RID_V"]                    = d.get("V_RID_V", 20e3)
     g["DENSITY_DIRECTION"]          = d.get(
         "DENSITY_DIRECTION",

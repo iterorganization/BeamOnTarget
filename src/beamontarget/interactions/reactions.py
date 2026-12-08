@@ -28,6 +28,13 @@ class ReactionModel:
         raise NotImplementedError
 
 
+def _zero_total_rate(self, charge_state_e, mass_kg, positions_m, velocities_mps):
+    return np.zeros(len(charge_state_e), dtype=np.float64)
+
+
+ReactionModel.total_rate_s = _zero_total_rate
+
+
 class NullReactionModel(ReactionModel):
     """No species transformations."""
 
@@ -207,6 +214,14 @@ class BeamCrossSectionReaction(ReactionModel):
         dt = np.maximum(dt, 0.0)
 
         mass = np.asarray(species_frame.mass_kg, dtype=np.float64)
+        rates = self._channel_rates(mass, speed, positions_m)
+
+        charge = species_frame.charge_state_e
+        initial_charge = charge.copy()
+        return self._sample_reactions(rates, charge, initial_charge, dt, n, rng)
+
+    def _channel_rates(self, mass, speed, positions_m):
+        """Per-channel rates n(x) sigma(E) v [1/s] for particles at positions_m."""
         energy_ev = 0.5 * mass * speed * speed / ELEMENTARY_CHARGE_C
 
         # Auto-detect isotope from particle mass
@@ -241,9 +256,27 @@ class BeamCrossSectionReaction(ReactionModel):
                 background_density_m3=density_m3,
                 isotope=isotope,
             )
+        return rates
 
-        charge = species_frame.charge_state_e
-        initial_charge = charge.copy()
+    def total_rate_s(self, charge_state_e, mass_kg, positions_m, velocities_mps):
+        """Total reaction rate [1/s] of each particle in its current charge state.
+
+        Used by the adaptive step (EM_MAX_REACTION_PROB_PER_STEP) to keep the
+        chance of a reaction within one step small.
+        """
+        n = len(charge_state_e)
+        if n == 0 or (self.background_density_m3 <= 0.0 and self.density_profile_positions_m is None):
+            return np.zeros(n, dtype=np.float64)
+        v = np.asarray(velocities_mps, dtype=np.float64)
+        speed = np.sqrt(np.maximum(np.einsum('ij,ij->i', v, v), 0.0))
+        rates = self._channel_rates(np.asarray(mass_kg, dtype=np.float64), speed, positions_m)
+        r = lambda ch: np.maximum(np.asarray(rates[ch], dtype=np.float64), 0.0) * np.ones(n)
+        q = np.asarray(charge_state_e)
+        return np.where(q == -1, r(cross_sections.CH_SINGLE_STRIP) + r(cross_sections.CH_DOUBLE_STRIP),
+               np.where(q == 0, r(cross_sections.CH_NEUTRAL_STRIP),
+               np.where(q == 1, r(cross_sections.CH_CHARGE_EXCHANGE), 0.0)))
+
+    def _sample_reactions(self, rates, charge, initial_charge, dt, n, rng):
         collision_dt_s = np.full(n, np.inf, dtype=np.float64)
 
         rate_single_all = np.maximum(
