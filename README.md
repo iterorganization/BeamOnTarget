@@ -266,6 +266,43 @@ Results are saved as `.vtp` files in the output directory (default
 
 ---
 
+## Residual ion dump field (RID / ERID)
+
+The `rid_ey` field component models a stack of five parallel plates normal to
+y, held alternately at 0 V and `-v_rid_v`, so the four channels between them
+see `|E| = v_rid_v / gap` with alternating sign, and nothing outside. Two
+machines are built in, selected with `"device"`:
+
+| `"device"` | Plate planes \|y\| [m] | Gap [m] | Notes |
+|---|---|---|---|
+| `"HNB"` (default) | 0.118, 0.240 | 0.108 | ITER HNB RID: pitch 0.118 m, plates 0.010 m thick |
+| `"DNB"` | 0.120, 0.240 | 0.100 | ITER DNB ERID: pitch 0.120 m, plates 0.020 m thick |
+
+Where the deflector sits along the beam is yours to set, with `x_min_m` and
+`x_max_m` — those depend on where your beamline is cut and are not implied by
+the device:
+
+```json
+"EXTERNAL_FIELD": {
+  "type": "composite",
+  "components": {
+    "Ey": {"mode": "rid_ey", "device": "DNB", "v_rid_v": 8000.0,
+           "x_min_m": 4.791, "x_max_m": 5.791}
+  }
+}
+```
+
+Omitting `"device"` keeps the HNB geometry, so configurations written before
+this option are unchanged. The same key works on the standalone
+`"type": "rid_segment_y"` provider. An unknown name is an error rather than a
+silent fallback.
+
+The device reaches all three EM engines — standard, fast (numba) and GPU
+(Warp) — through the shared field tables, so a run gives the same field
+whichever engine picks it up.
+
+---
+
 ## GPU ray tracing (optional)
 
 Ray mode can run on an NVIDIA GPU. The CPU engine stays the default and is

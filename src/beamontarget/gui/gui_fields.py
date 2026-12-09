@@ -18,6 +18,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from matplotlib.figure import Figure
 
 from beamontarget.gui.gui_widgets import make_card, _SCRIPT_DIR
+from beamontarget.interactions.field_provider import DEFAULT_RID_DEVICE, RID_GEOMETRY
 
 # ---------------------------------------------------------------------------
 #  Helpers
@@ -42,6 +43,7 @@ def _legacy_to_components(ef):
             comps[key] = {"mode": "fixed", "value": bvec[i]}
     if ef_type in ("rid_segment_y", "rid_piecewise"):
         comps["Ey"] = {"mode": "rid_ey",
+                       "device": ef.get("device", DEFAULT_RID_DEVICE),
                        "v_rid_v": ef.get("v_rid_v", 20e3),
                        "x_min_m": ef.get("x_min_m", 5.4),
                        "x_max_m": ef.get("x_max_m", 7.2)}
@@ -377,6 +379,14 @@ class FieldsTab(ttk.Frame):
         if "ERID (simplified)" in modes:
             rid_frm = ttk.Frame(card, style="Card.TFrame")
             rid_frm.grid(row=row, column=2, sticky="w", padx=(8, 0), pady=3)
+            # Plate geometry; the x extent below is set by the user either way.
+            ttk.Label(rid_frm, text="Device:", style="Card.TLabel").pack(side="left")
+            device_var = tk.StringVar(
+                value=str(init_cfg.get("device", DEFAULT_RID_DEVICE)).strip().upper())
+            ttk.Combobox(rid_frm, textvariable=device_var,
+                         values=sorted(RID_GEOMETRY), state="readonly",
+                         width=5).pack(side="left", padx=(2, 8))
+            rid_vars["device"] = device_var
             for rlbl, rkey, rdef in [("V:", "v_rid_v", 20000.0),
                                       ("x_min:", "x_min_m", 5.4),
                                       ("x_max:", "x_max_m", 7.2)]:
@@ -447,6 +457,7 @@ class FieldsTab(ttk.Frame):
             elif mode in ("file", "profile_x"):
                 comp["file"] = cv["file"].get()
             elif mode == "rid_ey":
+                comp["device"] = cv["rid"]["device"].get()
                 for rk in ("v_rid_v", "x_min_m", "x_max_m"):
                     comp[rk] = float(cv["rid"][rk].get())
             components[key] = comp
@@ -473,6 +484,9 @@ class FieldsTab(ttk.Frame):
             cv["val"].set(str(cfg_comp.get("value", 0.0)))
             cv["file"].set(cfg_comp.get("file", ""))
             cv["scale"].set(str(cfg_comp.get("scale", 1.0)))
+            if "device" in cv["rid"]:
+                cv["rid"]["device"].set(
+                    str(cfg_comp.get("device", DEFAULT_RID_DEVICE)).strip().upper())
             for rk in ("v_rid_v", "x_min_m", "x_max_m"):
                 if rk in cv["rid"]:
                     cv["rid"][rk].set(str(cfg_comp.get(rk, {"v_rid_v": 20000.0,

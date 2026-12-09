@@ -171,16 +171,21 @@ def _compile():
                                 w = (qx - lx[lo]) / (lx[hi] - lx[lo])
                                 f[c] = (ly[lo] * (1.0 - w) + ly[hi] * w) * scales[c]
                         else:
+                            # (v_rid_v, x_min, x_max, y_inner, y_outer, gap) —
+                            # the plate geometry comes from the deflector's
+                            # "device", see em_tables.
                             val = 0.0
                             if qx > rid[c, 1] and qx < rid[c, 2]:
-                                mag = rid[c, 0] / 0.108
-                                if qy > 0.118 and qy < 0.24:
+                                y_in = rid[c, 3]
+                                y_out = rid[c, 4]
+                                mag = rid[c, 0] / rid[c, 5]
+                                if qy > y_in and qy < y_out:
                                     val = -mag
-                                elif qy > 0.0 and qy < 0.118:
+                                elif qy > 0.0 and qy < y_in:
                                     val = mag
-                                elif qy > -0.118 and qy < 0.0:
+                                elif qy > -y_in and qy < 0.0:
                                     val = -mag
-                                elif qy > -0.24 and qy < -0.118:
+                                elif qy > -y_out and qy < -y_in:
                                     val = mag
                             f[c] = val * scales[c]
                     if fp == 1:
