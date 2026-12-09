@@ -42,6 +42,16 @@ CHANNELS = (xs.CH_SINGLE_STRIP,     # 0: H-/D- -> H0/D0
             xs.CH_CHARGE_EXCHANGE)  # 3: H+/D+ -> H0/D0
 XS_TABLE_POINTS = 8193
 
+# Columns of a FieldTables.rid row, in the order the compiled kernels read them.
+RID_COLUMNS = 6
+
+
+def _rid_row(v_rid_v, x_min_m, x_max_m, geometry):
+    """One FieldTables.rid row for a deflector of the given plate geometry."""
+    return (float(v_rid_v), float(x_min_m), float(x_max_m),
+            float(geometry["y_inner_m"]), float(geometry["y_outer_m"]),
+            float(geometry["gap_m"]))
+
 
 @dataclass
 class FieldTables:
@@ -52,7 +62,9 @@ class FieldTables:
     line_y: np.ndarray     # float64[*]
     line_off: np.ndarray   # int64[6]    start of each component's profile (-1: none)
     line_len: np.ndarray   # int64[6]
-    rid: np.ndarray        # float64[6, 3]  (v_rid_v, x_min_m, x_max_m) for mode 3
+    # float64[6, 6] for mode 3: (v_rid_v, x_min_m, x_max_m, y_inner_m,
+    # y_outer_m, gap_m); the last three come from the deflector's "device".
+    rid: np.ndarray
 
 
 @dataclass
@@ -73,7 +85,7 @@ class ReactionTables:
 def field_tables(external_field_cfg):
     prov = create_field_provider(external_field_cfg)
     modes = np.zeros(6, np.int64); values = np.zeros(6); scales = np.ones(6)
-    rid = np.zeros((6, 3))
+    rid = np.zeros((6, RID_COLUMNS))
     profiles = {}
     keys = ("Bx", "By", "Bz", "Ex", "Ey", "Ez")
     if isinstance(prov, ZeroFieldProvider):
@@ -86,7 +98,7 @@ def field_tables(external_field_cfg):
         for k in range(3):
             modes[k], values[k] = 1, prov._magnetic[k]
         modes[4] = 3
-        rid[4] = (prov._v_rid_v, prov._x_min_m, prov._x_max_m)
+        rid[4] = _rid_row(prov._v_rid_v, prov._x_min_m, prov._x_max_m, prov._geometry)
     elif isinstance(prov, CompositeFieldProvider):
         for i, key in enumerate(keys):
             src = prov._sources[key]
@@ -101,7 +113,7 @@ def field_tables(external_field_cfg):
             elif src[0] == "rid_ey" and key == "Ey":
                 modes[i] = 3
                 p = src[1]
-                rid[i] = (p["v_rid_v"], p["x_min_m"], p["x_max_m"])
+                rid[i] = _rid_row(p["v_rid_v"], p["x_min_m"], p["x_max_m"], p["geometry"])
             else:
                 raise NotImplementedError(f"field component {key} of type '{src[0]}'")
     else:

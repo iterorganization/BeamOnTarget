@@ -169,6 +169,59 @@ class LineFieldComponent:
 
 
 # ---------------------------------------------------------------------------
+#  Residual ion dump geometries
+# ---------------------------------------------------------------------------
+#
+# Both the HNB RID and the DNB ERID are a stack of five parallel plates normal
+# to y, held alternately at 0 V and -v_rid_v, so the four channels between them
+# see |E| = v_rid_v / gap with alternating sign. Only the plate positions and
+# the gap differ between the two; the x extent of the deflector is left to the
+# caller (x_min_m / x_max_m), since it depends on where the beamline is cut.
+#
+#   y_inner_m   |y| of the two inner plate planes (the outer ones are at 0)
+#   y_outer_m   |y| of the two outer plate planes; no field beyond them
+#   gap_m       plate pitch minus plate thickness, i.e. the free gap a channel
+#               voltage drops over
+RID_GEOMETRY = {
+    # ITER HNB RID: pitch 0.118 m, plates 0.010 m thick.
+    "HNB": {"y_inner_m": 0.118, "y_outer_m": 0.24, "gap_m": 0.108},
+    # ITER DNB ERID: pitch 0.120 m, plates 0.020 m thick.
+    "DNB": {"y_inner_m": 0.120, "y_outer_m": 0.24, "gap_m": 0.100},
+}
+DEFAULT_RID_DEVICE = "HNB"
+
+
+def rid_geometry(device=None):
+    """Return the plate geometry of a named deflector (``"HNB"`` / ``"DNB"``).
+
+    ``None`` selects :data:`DEFAULT_RID_DEVICE`, which keeps configurations
+    written before this option behaving exactly as they did.
+    """
+    name = DEFAULT_RID_DEVICE if device is None else str(device).strip().upper()
+    try:
+        return RID_GEOMETRY[name]
+    except KeyError:
+        known = ", ".join(sorted(RID_GEOMETRY))
+        raise ValueError(
+            f"unknown RID device {device!r}; expected one of {known}") from None
+
+
+def _rid_ey(field_mag_vpm, geom, x, y, x_min_m, x_max_m):
+    """Piecewise Ey [V/m] of a four-channel deflector, at (x, y) arrays."""
+    y_in = geom["y_inner_m"]
+    y_out = geom["y_outer_m"]
+    ey = np.zeros(len(y), dtype=np.float64)
+    in_x = (x > x_min_m) & (x < x_max_m)
+    if not np.any(in_x):
+        return ey
+    ey[in_x & (y > y_in) & (y < y_out)] = -field_mag_vpm
+    ey[in_x & (y > 0.0) & (y < y_in)] = +field_mag_vpm
+    ey[in_x & (y > -y_in) & (y < 0.0)] = -field_mag_vpm
+    ey[in_x & (y > -y_out) & (y < -y_in)] = +field_mag_vpm
+    return ey
+
+
+# ---------------------------------------------------------------------------
 #  Composite field provider — each of the 6 components is independent
 # ---------------------------------------------------------------------------
 
@@ -181,6 +234,11 @@ class CompositeFieldProvider(ExternalFieldProvider):
         {"mode": "file", "file": "path/to/Bx.fld"}
         {"mode": "profile_x", "file": "path/to/Bx_profile.csv"}
         {"mode": "rid_ey", "v_rid_v": 20e3, "x_min_m": 5.4, "x_max_m": 7.2}
+
+    ``rid_ey`` also takes ``"device"``: ``"HNB"`` (default, the ITER HNB RID)
+    or ``"DNB"`` (the DNB ERID), which picks the plate spacing and the gap the
+    channel voltage drops over. The x extent stays with ``x_min_m`` /
+    ``x_max_m`` in both cases. See :data:`RID_GEOMETRY`.
     """
 
     def __init__(self, components):
@@ -197,10 +255,13 @@ class CompositeFieldProvider(ExternalFieldProvider):
             elif mode in ("profile_x", "line"):
                 self._sources[key] = ("line", LineFieldComponent(cfg["file"]))
             elif mode == "rid_ey" and key == "Ey":
+                device = cfg.get("device", DEFAULT_RID_DEVICE)
                 self._sources[key] = ("rid_ey", {
                     "v_rid_v": float(cfg.get("v_rid_v", 20e3)),
                     "x_min_m": float(cfg.get("x_min_m", 5.4)),
                     "x_max_m": float(cfg.get("x_max_m", 7.2)),
+                    "device": str(device).strip().upper(),
+                    "geometry": rid_geometry(device),
                 })
             else:
                 self._sources[key] = ("zero",)
@@ -226,17 +287,11 @@ class CompositeFieldProvider(ExternalFieldProvider):
                 arr[:, col] = src[1].evaluate(positions_m[:, 0]) * scale
             elif src[0] == "rid_ey":
                 params = src[1]
-                field_mag = params["v_rid_v"] / 0.108
-                x = positions_m[:, 0]
-                y = positions_m[:, 1]
-                in_x = (x > params["x_min_m"]) & (x < params["x_max_m"])
-                if np.any(in_x):
-                    ey = np.zeros(n, dtype=np.float64)
-                    ey[in_x & (y > 0.118) & (y < 0.24)] = -field_mag
-                    ey[in_x & (y > 0.0) & (y < 0.118)] = +field_mag
-                    ey[in_x & (y > -0.118) & (y < 0.0)] = -field_mag
-                    ey[in_x & (y > -0.24) & (y < -0.118)] = +field_mag
-                    arr[:, col] = ey * scale
+                geom = params["geometry"]
+                arr[:, col] = _rid_ey(
+                    params["v_rid_v"] / geom["gap_m"], geom,
+                    positions_m[:, 0], positions_m[:, 1],
+                    params["x_min_m"], params["x_max_m"]) * scale
 
         return e, b
 
@@ -265,7 +320,11 @@ class UniformFieldProvider(ExternalFieldProvider):
 
 
 class RIDSegmentFieldProvider(ExternalFieldProvider):
-    """Piecewise y-directed E field in a finite x-region, with uniform B."""
+    """Piecewise y-directed E field in a finite x-region, with uniform B.
+
+    ``device`` picks the plate geometry, ``"HNB"`` (default) or ``"DNB"``;
+    see :data:`RID_GEOMETRY`.
+    """
 
     def __init__(
         self,
@@ -273,33 +332,23 @@ class RIDSegmentFieldProvider(ExternalFieldProvider):
         x_min_m=5.4,
         x_max_m=7.2,
         magnetic_field_t=None,
+        device=None,
     ):
         self._v_rid_v = float(v_rid_v)
         self._x_min_m = float(x_min_m)
         self._x_max_m = float(x_max_m)
         self._magnetic = np.asarray(magnetic_field_t or [0.0, 0.0, 0.0], dtype=np.float64)
-        self._field_mag_vpm = self._v_rid_v / 0.108
+        self._device = DEFAULT_RID_DEVICE if device is None else str(device).strip().upper()
+        self._geometry = rid_geometry(device)
+        self._field_mag_vpm = self._v_rid_v / self._geometry["gap_m"]
 
     def sample(self, positions_m, time_s):
         n = len(positions_m)
         e = np.zeros((n, 3), dtype=np.float64)
         b = np.repeat(self._magnetic[np.newaxis, :], n, axis=0)
-
-        x = positions_m[:, 0]
-        y = positions_m[:, 1]
-
-        in_x = (x > self._x_min_m) & (x < self._x_max_m)
-        if not np.any(in_x):
-            return e, b
-
-        ey = np.zeros(n, dtype=np.float64)
-
-        ey[in_x & (y > 0.118) & (y < 0.24)] = -self._field_mag_vpm
-        ey[in_x & (y > 0.0) & (y < 0.118)] = +self._field_mag_vpm
-        ey[in_x & (y > -0.118) & (y < 0.0)] = -self._field_mag_vpm
-        ey[in_x & (y > -0.24) & (y < -0.118)] = +self._field_mag_vpm
-
-        e[:, 1] = ey
+        e[:, 1] = _rid_ey(self._field_mag_vpm, self._geometry,
+                          positions_m[:, 0], positions_m[:, 1],
+                          self._x_min_m, self._x_max_m)
         return e, b
 
 
@@ -326,6 +375,7 @@ def create_field_provider(config_dict=None):
             x_min_m=cfg.get("x_min_m", 5.4),
             x_max_m=cfg.get("x_max_m", 7.2),
             magnetic_field_t=cfg.get("magnetic_field_t", [0.0, 0.0, 0.0]),
+            device=cfg.get("device"),
         )
 
     raise ValueError(f"Unknown EXTERNAL_FIELD provider type: {provider_type}")

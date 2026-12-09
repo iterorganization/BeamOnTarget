@@ -104,16 +104,20 @@ def _build_kernel():
                 fw = (x - lx[flo]) / (lx[fhi] - lx[flo])
                 val = (ly[flo] * (one - fw) + ly[fhi] * fw) * fscales[c]
         elif mo == 3:
-            vr = rid[c * 3 + 0]
-            if x > rid[c * 3 + 1] and x < rid[c * 3 + 2]:
-                mag = vr / wp.float64(0.108)
-                if y > wp.float64(0.118) and y < wp.float64(0.24):
+            # (v_rid_v, x_min, x_max, y_inner, y_outer, gap) — the plate
+            # geometry comes from the deflector's "device", see em_tables.
+            vr = rid[c * 6 + 0]
+            if x > rid[c * 6 + 1] and x < rid[c * 6 + 2]:
+                y_in = rid[c * 6 + 3]
+                y_out = rid[c * 6 + 4]
+                mag = vr / rid[c * 6 + 5]
+                if y > y_in and y < y_out:
                     val = -mag
-                elif y > zero and y < wp.float64(0.118):
+                elif y > zero and y < y_in:
                     val = mag
-                elif y > wp.float64(-0.118) and y < zero:
+                elif y > -y_in and y < zero:
                     val = -mag
-                elif y > wp.float64(-0.24) and y < wp.float64(-0.118):
+                elif y > -y_out and y < -y_in:
                     val = mag
             val = val * fscales[c]
         return val
